@@ -1,0 +1,1 @@
+{"schema_version":1,"style_pack_id":"fashion_modern_mono","name":"现代黑白","version":"1.0.0","colors":{"primary":"#202020","accent":"#F5F5F5","text":"#FFFFFF"},"fonts":{"title":"Microsoft YaHei","subtitle":"Microsoft YaHei"},"packaging":[{"semantic_role":"hook_title"},{"semantic_role":"detail_label"}],"audio":{"bgm_profile":"minimal"}}

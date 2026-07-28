@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "profile_id": "qwen_default",
+  "name": "千问全流程（默认）",
+  "version": "1.0.0",
+  "description": "千问总控，音频、分类与视觉步骤使用对应的千问专用模型。",
+  "supervisor": {
+    "provider": "dashscope",
+    "model": "qwen-plus"
+  },
+  "steps": {
+    "asr_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "segment_classification": {
+      "mode": "follow_supervisor"
+    },
+    "vision_match": {
+      "provider": "dashscope",
+      "model": "qwen-vl-plus"
+    },
+    "subtitle_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "quality_review": {
+      "mode": "follow_supervisor"
+    }
+  }
+}

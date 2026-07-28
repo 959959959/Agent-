@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local/live-clip-agent/timeline.schema.json",
+  "title": "Unified Timeline",
+  "type": "object",
+  "required": ["schema_version", "source_id", "duration_ms", "clips", "packaging"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "source_id": {"type": "string", "minLength": 1},
+    "duration_ms": {"type": "integer", "minimum": 1},
+    "clips": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["clip_id", "source_id", "source_start_ms", "source_end_ms", "timeline_start_ms", "timeline_end_ms", "category", "evidence"],
+        "properties": {
+          "content_score": {"type": "number", "minimum": 0, "maximum": 1},
+          "hook_score": {"type": "number", "minimum": 0, "maximum": 1},
+          "visual_score": {"type": "number", "minimum": 0, "maximum": 1},
+          "subtitle_confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+          "product_id": {"type": ["string", "null"]},
+          "risk_flags": {"type": "array", "items": {"type": "string"}},
+          "selection_reason": {"type": "string"}
+        }
+      }
+    },
+    "packaging": {"type": "array"}
+  }
+}

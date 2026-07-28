@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Live Clip Agent</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/modal.css" />
+  <link rel="stylesheet" href="/candidate.css" />
+  <link rel="stylesheet" href="/agent.css" />
+  <link rel="stylesheet" href="/skill-extra.css" />
+  <style>.path-entry.selected{background:#e8f8f0;color:#247a5a}.agent-source&gt;div:not(.source-actions){flex:1;min-width:0}.agent-source .source-actions,.queue-list-actions{display:flex;align-items:center;flex:0 0 auto;gap:8px}</style>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark"><span class="brand-dot"></span><span class="brand-wave"></span></div>
+        <div><strong>Live Clip</strong><small>Agent Studio</small></div>
+      </div>
+      <div class="workspace-label">工作台</div>
+      <nav class="nav-list" aria-label="主导航">
+        <button class="nav-item active" data-tab="agent"><i data-lucide="terminal-square"></i><span>Agent</span></button>
+        <button class="nav-item" data-tab="skills"><i data-lucide="blocks"></i><span>Skills</span><b id="skills-count">0</b></button>
+        <button class="nav-item" data-tab="queue"><i data-lucide="layers-3"></i><span>任务队列</span><b id="queue-count">0</b></button>
+        <button class="nav-item" data-tab="watch"><i data-lucide="folder-sync"></i><span>监控目录</span></button>
+        <button class="nav-item" data-tab="reports"><i data-lucide="shield-check"></i><span>质量报告</span></button>
+      </nav>
+      <div class="workspace-label secondary-label">系统</div>
+      <nav class="nav-list">
+        <button class="nav-item" data-tab="models"><i data-lucide="brain-circuit"></i><span>Agent / 模型</span></button>
+        <button class="nav-item" data-tab="settings"><i data-lucide="sliders-horizontal"></i><span>运行设置</span></button>
+        <button class="nav-item" data-tab="logs"><i data-lucide="scroll-text"></i><span>运行日志</span></button>
+      </nav>
+      <div class="sidebar-spacer"></div>
+      <div class="platform-card">
+        <div class="platform-icon" id="platform-icon"><i data-lucide="monitor"></i></div>
+        <div><span id="platform-name">Windows</span><small id="platform-mode">本地剪映适配</small></div>
+        <span class="status-dot" id="platform-dot"></span>
+      </div>
+      <div class="sidebar-foot"><span class="status-dot ok"></span><span>本地服务已连接</span><span class="version">v1.0.0</span></div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div><p class="eyebrow">可恢复的智能剪辑工作台</p><h1 id="page-title">Agent</h1></div>
+        <div class="topbar-actions"><span class="sync-label"><i data-lucide="wifi"></i> 本地服务在线</span><button class="icon-button" id="refresh-btn" title="刷新数据"><i data-lucide="refresh-cw"></i></button><div class="avatar">A</div></div>
+      </header>
+
+      <section id="agent-tab" class="tab-panel active">
+        <div class="agent-heading"><div><span class="live-badge"><i></i>Agent 就绪</span><h2>描述你想要的成片</h2><p>总控 Agent 会加载 Skill、制定计划、监视每个步骤，并把安全动作交给确定性流水线执行。</p></div><button class="secondary-button" id="agent-new-btn"><i data-lucide="plus"></i>新会话</button></div>
+        <div class="agent-layout">
+          <div class="agent-thread">
+            <div id="agent-messages" class="agent-messages"><div class="agent-welcome"><span class="agent-orb"><i data-lucide="sparkles"></i></span><h3>Live Clip Supervisor</h3><p>选择素材后直接描述目标，也可以输入 <code>/fashion-live-clip</code> 或 <code>/highlight-60s</code> 调用 Skill。</p><div class="suggestion-row"><button data-agent-prompt="/fashion-live-clip 把这条服装直播剪成高光短片，爆点放在开头，保留商品展示和价格证据。">服装直播高光</button><button data-agent-prompt="/highlight-60s 剪成60秒以内的高光片段，内容紧凑、结尾自然。">60秒高光</button></div></div></div>
+            <div class="agent-composer">
+              <div class="agent-source"><i data-lucide="files"></i><div><strong id="agent-video-name">尚未选择视频</strong><small id="agent-video-path">可多选视频或读取素材文件夹</small></div><div class="source-actions"><button class="secondary-button" id="agent-choose-video-btn"><i data-lucide="list-plus"></i>选择视频</button><button class="secondary-button" id="agent-choose-folder-btn"><i data-lucide="folder-plus"></i>选择文件夹</button></div></div>
+              <textarea id="agent-prompt" rows="3" placeholder="描述剪辑任务，或输入 / 调用 Skill…"></textarea>
+              <div class="composer-foot"><div class="composer-selects"><select id="agent-skill"></select><select id="agent-model-profile"></select><select id="agent-mode"><option value="production">正式生产</option><option value="prepare">预演计划</option></select></div><button class="primary-button" id="agent-submit-btn"><i data-lucide="arrow-up"></i>执行</button></div>
+            </div>
+          </div>
+          <aside class="agent-runtime"><p class="eyebrow">Runtime</p><h3>执行监督</h3><div class="runtime-model"><span>总控模型</span><strong id="runtime-model">—</strong></div><div class="experience-summary"><div><span>累计经验</span><strong id="experience-total">0</strong></div><div><span>成功经验</span><strong id="experience-success">0</strong></div><div><span>失败记录</span><strong id="experience-failed">0</strong></div></div><div id="latest-supervisor-decision" class="latest-decision"><span>最近判断</span><p>等待任务结果</p></div><div class="runtime-steps"><div class="done"><i data-lucide="check"></i><span>理解目标与加载 Skill</span></div><div><i data-lucide="history"></i><span>检索相似成功/失败经验</span></div><div><i data-lucide="scan-search"></i><span>读取检查点、日志和证据</span></div><div><i data-lucide="brain-circuit"></i><span>判断恢复、重试或暂停</span></div><div><i data-lucide="shield-check"></i><span>验证结果并沉淀经验</span></div></div><div class="runtime-note"><i data-lucide="lock-keyhole"></i><span>Agent 会自主判断失败并调用已注册的恢复动作；不能执行任意命令、删除已验证成片或绕过质量门禁。</span></div></aside>
+        </div>
+      </section>
+
+      <section id="skills-tab" class="tab-panel">
+        <div class="panel-heading"><div><p class="eyebrow">可安装的剪辑能力</p><h2>Skills</h2><p>Skill 定义剪辑目标、内容结构、时长和失败策略；任务创建时锁定版本与哈希。</p></div><div class="skill-import-actions"><button class="secondary-button" id="import-skill-folder-btn"><i data-lucide="folder-input"></i>导入文件夹</button><button class="secondary-button" id="import-skill-zip-btn"><i data-lucide="archive"></i>导入 ZIP</button></div></div>
+        <div class="skills-layout"><div id="skills-list" class="skills-list"></div><article id="skill-detail" class="skill-detail"><div class="empty-state visible compact-empty"><div class="empty-icon"><i data-lucide="blocks"></i></div><h3>选择一个 Skill</h3><p>查看命令、规则和模型能力。</p></div></article></div>
+      </section>
+
+      <section id="queue-tab" class="tab-panel">
+        <div class="hero-row">
+          <div><h2>把直播素材交给 Agent</h2><p>自动选片、剪辑、质检和归档。未通过门禁的成片不会进入正式目录。</p></div>
+          <div class="queue-hero-actions">
+            <div class="queue-state" id="queue-state"><i></i><div><strong id="queue-state-label">队列运行中</strong><span id="queue-state-detail">将自动启动下一条任务</span></div></div>
+            <button class="secondary-button queue-control-button" id="queue-control-btn"><i data-lucide="pause"></i><span>暂停队列</span></button>
+            <button class="primary-button" id="add-video-btn"><i data-lucide="plus"></i>投入新素材</button>
+          </div>
+        </div>
+        <div class="metric-grid">
+          <div class="metric-card" id="metric-queued-card"><span class="metric-label">待处理</span><strong id="metric-queued">0</strong><small id="metric-queued-help">进入本地队列</small></div>
+          <div class="metric-card" id="metric-running-card"><span class="metric-label">处理中</span><strong id="metric-running">0</strong><small id="metric-running-help">单并发保护剪映</small></div>
+          <div class="metric-card"><span class="metric-label">已通过</span><strong id="metric-completed">0</strong><small>正式目录产物</small></div>
+          <div class="metric-card warning"><span class="metric-label">需处理</span><strong id="metric-failed">0</strong><small>失败或等待重试</small></div>
+        </div>
+        <div class="section-heading"><div><h3>最近任务</h3><span id="queue-caption">按创建时间倒序</span></div><div class="queue-list-actions"><button class="secondary-button" id="clear-recent-btn"><i data-lucide="list-x"></i>清除最近任务</button><button class="text-button" id="open-output-btn">打开正式目录 <i data-lucide="arrow-up-right"></i></button></div></div>
+        <div class="job-table-wrap"><table class="job-table"><thead><tr><th>任务</th><th>平台</th><th>状态</th><th>创建时间</th><th></th></tr></thead><tbody id="job-list"></tbody></table><div class="empty-state" id="empty-state"><div class="empty-icon"><i data-lucide="inbox"></i></div><h3>还没有任务</h3><p>投入一段直播素材，Agent 会自动创建可追溯任务。</p><button class="secondary-button" id="empty-add-btn">选择视频</button></div></div>
+      </section>
+
+      <section id="watch-tab" class="tab-panel"><div class="panel-heading"><div><p class="eyebrow">自动接收新素材</p><h2>监控目录</h2><p>文件写入完成并稳定后自动进入队列，客户端重启不会重复入队。</p></div><label class="switch"><input type="checkbox" id="watch-enabled"><span></span></label></div><div class="watch-card"><div class="watch-icon"><i data-lucide="folder-input"></i></div><div class="watch-copy"><strong id="watch-path-label">尚未选择目录</strong><span>支持 MP4、MOV、MKV、M4V、AVI、WebM</span></div><button class="secondary-button" id="choose-watch-btn">选择目录</button></div><label class="manual-path-label">监控目录完整路径<input id="manual-watch-path" type="text" placeholder="例如 D:\直播素材"></label><div class="subsection"><div class="section-heading"><div><h3>监控默认配置</h3><span>新文件会使用这套配置</span></div></div><div class="form-grid"><label>运行平台<select id="watch-platform"></select></label><label>运行模式<select id="watch-mode"><option value="prepare">仅准备任务</option><option value="production">正式生产</option></select></label><label>业务 Skill<select id="watch-skill"></select></label><label>样式包<select id="watch-style"></select></label><label>模型 Profile<select id="watch-model-profile"></select></label></div><button class="primary-button compact" id="save-watch-btn"><i data-lucide="save"></i>保存监控设置</button></div></section>
+
+      <section id="reports-tab" class="tab-panel"><div class="panel-heading"><div><p class="eyebrow">机器门禁结果</p><h2>质量报告</h2><p>正式目录只接受全部门禁通过的成片。</p></div><div class="gate-summary" id="gate-summary"><span class="status-dot ok"></span>等待任务</div></div><div id="report-content" class="report-content"><div class="empty-state compact-empty"><div class="empty-icon"><i data-lucide="shield"></i></div><h3>选择一个任务查看报告</h3><p>在任务队列中打开已完成或失败的任务。</p></div></div></section>
+
+      <section id="models-tab" class="tab-panel"><div class="panel-heading"><div><p class="eyebrow">全局介入与自动化模型路由</p><h2>Agent / 模型设置</h2><p>选择全局 Agent Runtime、介入级别、总控模型，并为自动化剪辑步骤单独指定模型。</p></div></div><div class="settings-layout"><div><div class="settings-card"><h3>全局 Agent Runtime</h3><div id="agent-runtime-list" class="runtime-choice-list"></div><div class="form-grid"><label>介入级别<select id="global-agent-intervention"><option value="planning">仅任务规划</option><option value="supervise">规划 + 监督恢复</option><option value="full">全流程介入</option><option value="disabled">禁用全局 Agent</option></select></label><label>推理强度<select id="global-agent-effort"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option></select></label></div><button class="primary-button compact" id="save-global-agent-btn">保存全局 Agent</button></div><div class="settings-card model-card"><h3>总控与自动化剪辑模型</h3><div class="form-grid"><label>基础 Profile<select id="automation-model-profile"></select></label><label>总控 Provider<select id="supervisor-provider"></select></label><label>总控模型 ID<input id="supervisor-model-id" type="text"></label></div><div id="automation-route-editor" class="route-editor"></div><div class="form-grid"><label>Profile ID<input id="profile-id" type="text" placeholder="custom_profile"></label><label>名称<input id="profile-name" type="text" placeholder="自定义模型配置"></label></div><button class="primary-button compact" id="profile-save-btn">保存模型 Profile</button></div><div class="settings-card"><h3>Provider 与凭据</h3><p class="card-help">API Key 写入 Windows Credential Manager，数据库只保存引用。</p><div class="form-grid"><label>Provider<select id="provider-id"></select></label><label>API 地址<input id="provider-base-url" type="text" placeholder="https://api.example.com/v1"></label><label>API Key<input id="provider-api-key" type="password" autocomplete="new-password" placeholder="留空沿用已有凭据"></label><label>模型 ID<input id="provider-model-id" type="text" placeholder="选择或填写实际模型 ID"></label></div><div class="provider-actions"><button class="secondary-button" id="provider-models-btn">获取模型列表</button><button class="secondary-button" id="provider-test-btn">连通性测试</button><button class="primary-button compact" id="provider-save-btn">保存 Provider</button></div><p id="provider-status" class="card-help"></p></div></div><div class="settings-card"><h3>配置说明</h3><div class="runtime-note"><i data-lucide="shield-check"></i><span>全局 Agent 负责规划、检查步骤结果和选择恢复策略；确定性流水线仍负责文件、剪映和质量门禁操作。</span></div><div id="model-role-grid" class="model-role-grid"></div></div></div></section>
+
+      <section id="settings-tab" class="tab-panel"><div class="panel-heading"><div><p class="eyebrow">平台、队列与恢复安全</p><h2>运行设置</h2><p>客户端启动默认不会恢复旧任务；只有显式点击继续时才可能打开剪映。</p></div></div><div class="settings-layout"><div><div class="settings-card"><h3>默认生产配置</h3><div class="form-grid"><label>目标平台<select id="default-platform"></select></label><label>业务 Skill<select id="default-skill"></select></label><label>模型 Profile<select id="default-model-profile"></select></label><label>样式包<select id="default-style"></select></label><label>素材 Manifest<select id="default-manifest"></select></label><label class="switch-line"><input type="checkbox" id="resume-incomplete-jobs">客户端启动后自动继续旧任务（不推荐）</label></div><button class="primary-button compact" id="save-settings-btn"><i data-lucide="save"></i>保存运行设置</button></div></div><div class="settings-card"><h3>环境预检</h3><div id="environment-list" class="environment-list"></div><button class="secondary-button" id="recheck-btn"><i data-lucide="stethoscope"></i>重新检查</button></div></div></section>
+
+      <section id="logs-tab" class="tab-panel"><div class="panel-heading"><div><p class="eyebrow">可审计运行记录</p><h2>运行日志</h2><p>选择任务后查看最近 30,000 个字符。</p></div></div><div class="log-toolbar"><select id="log-job-select"><option value="">选择任务</option></select><button class="secondary-button" id="refresh-log-btn"><i data-lucide="refresh-cw"></i>刷新日志</button></div><pre id="log-content" class="log-content">暂无日志</pre></section>
+    </main>
+
+    <aside class="inspector"><div class="inspector-header"><div><p class="eyebrow">当前配置</p><h2>生产快照</h2></div><span class="lock-pill"><i data-lucide="lock-keyhole"></i>任务锁定</span></div><div class="snapshot-card"><div class="snapshot-row"><span>Skill</span><strong id="snapshot-skill">—</strong></div><div class="snapshot-row"><span>总控模型</span><strong id="snapshot-model">—</strong></div><div class="snapshot-row"><span>样式包</span><strong id="snapshot-style">—</strong></div><div class="snapshot-row"><span>平台</span><strong id="snapshot-platform">—</strong></div><div class="snapshot-divider"></div><div class="snapshot-note"><i data-lucide="info"></i><span>创建任务时记录版本、哈希和本地配置快照，确保结果可复现。</span></div></div><div class="inspector-section"><div class="section-heading"><div><h3>Agent 安全边界</h3><span>模型决策，程序执行</span></div></div><div class="gate-list"><div><span class="gate-icon"><i data-lucide="file-check-2"></i></span><span>来源可追溯</span><span class="gate-state">已启用</span></div><div><span class="gate-icon"><i data-lucide="save"></i></span><span>步骤检查点</span><span class="gate-state">已启用</span></div><div><span class="gate-icon"><i data-lucide="shield-check"></i></span><span>音视频质量门禁</span><span class="gate-state">已启用</span></div><div><span class="gate-icon"><i data-lucide="ban"></i></span><span>任意命令与随机兜底</span><span class="gate-state blocked">已禁止</span></div></div></div><div class="inspector-section quick-help"><div class="help-icon"><i data-lucide="sparkles"></i></div><div><strong>模型 Profile</strong><p>总控模型负责计划与恢复，音频、分类和视觉步骤可分别覆盖。</p><button class="text-button" data-tab-jump="settings">配置模型 <i data-lucide="arrow-right"></i></button></div></div></aside>
+  </div>
+  <div class="modal-backdrop" id="job-modal" aria-hidden="true">
+    <div class="modal">
+      <div class="modal-header"><div><p class="eyebrow">创建生产任务</p><h2>投入新素材</h2></div><button class="icon-button" id="close-modal-btn"><i data-lucide="x"></i></button></div>
+      <div class="selected-file"><span class="file-icon"><i data-lucide="file-video-2"></i></span><div><strong id="modal-video-name">尚未选择素材</strong><small id="modal-video-path">选择单个视频或包含视频的文件夹</small></div><div class="source-actions"><button class="secondary-button" id="modal-choose-video-btn">选择视频</button><button class="secondary-button" id="modal-choose-folder-btn">选择文件夹</button></div></div>
+      <label class="manual-path-label">视频或文件夹完整路径<input id="manual-video-path" type="text" placeholder="例如 D:\直播素材 或 D:\直播素材\sample.mp4"></label>
+      <div class="form-grid modal-form"><label>运行模式<select id="job-mode"><option value="production">正式自动剪辑</option><option value="prepare">配置预演（不剪辑）</option></select></label><label>目标平台<select id="job-platform"></select></label><label>业务 Skill<select id="job-skill"></select></label><label>模型 Profile<select id="job-model-profile"></select></label><label>样式包<select id="job-style"></select></label></div>
+      <div class="modal-note"><i data-lucide="shield-check"></i><span><b>正式自动剪辑</b>：执行环境预检、AI选片、剪映导出和质量门禁。<b>配置预演</b>：只复制素材并锁定配置，用于测试安装与任务链路，不会生成成片。</span></div>
+      <div class="modal-actions"><button class="secondary-button" id="cancel-modal-btn">取消</button><button class="primary-button" id="submit-job-btn"><i data-lucide="play"></i>加入任务队列</button></div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="path-modal" aria-hidden="true">
+    <div class="modal path-modal-card" role="dialog" aria-modal="true" aria-labelledby="path-modal-title">
+      <div class="modal-header"><div><p class="eyebrow">本机磁盘浏览器</p><h2 id="path-modal-title">选择本地路径</h2></div><button class="icon-button" id="close-path-modal-btn" aria-label="关闭路径选择器"><i data-lucide="x"></i></button></div>
+      <div class="path-toolbar"><button class="secondary-button" id="path-roots-btn">磁盘</button><button class="secondary-button" id="path-parent-btn">上一级</button><input id="path-current-input" type="text" placeholder="输入完整目录后按回车"></div>
+      <div class="path-list" id="path-list"></div>
+      <div class="modal-actions path-actions"><span id="path-picker-help">双击文件夹进入</span><button class="primary-button" id="select-current-folder-btn">选择当前目录</button></div>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="/vendor/lucide.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1 @@
+{"schema_version":1,"style_pack_id":"fashion_clean_red","name":"清晰红白","version":"1.0.0","colors":{"primary":"#D62828","accent":"#FFD166","text":"#FFFFFF"},"fonts":{"title":"Microsoft YaHei","subtitle":"Microsoft YaHei"},"packaging":[{"semantic_role":"hook_title"},{"semantic_role":"price_pop"}],"audio":{"bgm_profile":"light_rhythm"}}

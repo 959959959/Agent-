@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "manifest_id": "local-authorized-assets",
+  "version": "1.0.0",
+  "assets": [],
+  "platform_mappings": [],
+  "policy": {
+    "native_cloud_assets_are_references_only": true,
+    "missing_licensed_fallback_blocks_production": true
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "skill_id": "highlight_60s",
+  "name": "60秒高光切片",
+  "version": "1.0.0",
+  "description": "直播/讲解类视频的通用60秒高光切片。",
+  "live_type": "general_highlight",
+  "duration": {"min_seconds": 12, "target_seconds": 48, "max_seconds": 60},
+  "selection": {"min_segment_ms": 1000, "dedupe_source_overlap_ratio": 0},
+  "categories": [
+    {"id":"hook","label":"爆点","order":10,"purpose":"开头钩子","description":"最有吸引力、反差或信息量的完整表达","keywords":["最","第一次","关键","没想到","重要","漂亮","惊讶"],"required":true,"max_count":1},
+    {"id":"main","label":"高光内容","order":20,"purpose":"核心内容","description":"主题明确且能独立理解的核心表达","keywords":["因为","所以","核心","方法","重点","展示"],"required":true,"max_count":8},
+    {"id":"quote","label":"高光语录","order":30,"purpose":"高光语录","description":"有记忆点且能脱离上下文理解的语句","keywords":["我觉得","记住","其实","真正","值得"],"required":false,"max_count":2},
+    {"id":"cta","label":"行动指令","order":40,"purpose":"结尾收束","description":"有原始证据的行动提示或自然收束","keywords":["关注","评论","上车","链接","下期"],"required":false,"max_count":1}
+  ],
+  "quality_gates":{"duration_tolerance_seconds":0.6,"require_audio":true,"require_video":true,"require_traceability":true,"source_overlap_ratio_max":0},
+  "failure_policy":{"max_recut_rounds":3,"allow_random_fallback":false,"official_output_requires_all_gates":true}
+}

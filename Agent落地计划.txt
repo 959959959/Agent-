@@ -1,0 +1,611 @@
+可以。基于当前代码，建议按“先稳定执行内核，再增加 Agent/Skill 产品层”的顺序落地，最终形成：
+
+```mermaid
+flowchart LR
+    U["用户上传素材并描述任务"] --> A["总控 Agent"]
+    A --> S["选择并加载 Skill"]
+    A --> M["加载模型 Profile"]
+    A --> P["生成结构化剪辑计划"]
+    P --> E["确定性流水线执行"]
+    E --> C["步骤检查点与证据"]
+    C --> A
+    E --> J["剪映导出与界面恢复"]
+    J --> Q["质量门禁"]
+    Q -->|"通过"| O["正式成片"]
+    Q -->|"可恢复"| A
+    Q -->|"不可恢复"| F["暂停并报告"]
+```
+
+## 一、实现原则
+
+整体分成五个独立层：
+
+| 层 | 职责 |
+|---|---|
+| Agent | 理解用户目标、制定计划、监视步骤、选择恢复策略 |
+| Skill | 定义剪辑目标、内容结构、时长、禁止事项和失败策略 |
+| Model Profile | 定义总控、分类、视觉、音频、字幕分别使用什么模型 |
+| Pipeline | 确定性执行剪辑、写草稿、操作剪映 |
+| Checkpoint | 保存版本、证据、错误、恢复位置 |
+
+模型不能直接运行任意命令或随意点击剪映，只能调用程序注册的安全动作。
+
+---
+
+# 二、第一阶段：修复生产执行内核
+
+这是整个 Agent 化之前必须先完成的基础。
+
+### 1. 拆分导出状态
+
+将现在单一的“导出成功/失败”拆成：
+
+```json
+{
+  "media_export": "completed",
+  "editor_cleanup": "failed",
+  "output_verified": true,
+  "editor_ready_for_next_task": false
+}
+```
+
+修改位置：
+
+- [auto_exporter.py](/D:/代码/代码/auto_exporter.py)
+- [jianying_subagent.py](/D:/代码/代码/live_clip_agent/jianying_subagent.py)
+- [cli.py](/D:/代码/代码/live_clip_agent/cli.py)
+
+具体规则：
+
+- MP4生成后立即执行 `ffprobe`。
+- 验证成功后将成片标记为受保护。
+- 弹窗关闭失败时，只恢复编辑器，不重新删除和导出成片。
+- 退出码12改为“编辑器未就绪”，不能描述为“成片导出失败”。
+- 下一任务必须等待编辑器收尾门禁通过。
+
+### 2. 修正重试行为
+
+禁止每次尝试都无条件执行：
+
+```python
+output.unlink()
+```
+
+只允许在以下情况下删除：
+
+- 文件为空；
+- 文件不可解码；
+- 文件不是本次任务生成；
+- 明确进入“重新渲染”策略。
+
+### 3. 步骤级断点恢复
+
+数据库记录：
+
+```text
+last_completed_step
+current_step
+draft_path
+checkpoint_path
+media_export_status
+editor_cleanup_status
+next_action
+```
+
+客户端重启后：
+
+- 已完成步骤不重复执行；
+- 已验证成片不重复导出；
+- 只剩弹窗问题时只恢复剪映界面；
+- 从最后一个完整检查点继续。
+
+### 第一阶段验收
+
+必须通过：
+
+- 2条视频连续导出；
+- 10条视频连续队列；
+- 第一条弹窗关闭失败但MP4不丢失；
+- 剪映崩溃后恢复；
+- 客户端重启后继续任务；
+- 不重复覆盖已验证成片。
+
+---
+
+# 三、第二阶段：建立标准 Skill 系统
+
+## 1. Skill目录结构
+
+新增：
+
+```text
+skills/
+  fashion-live-clip/
+    SKILL.md
+    skill.json
+    prompts/
+      planning.md
+      classification.md
+      visual-review.md
+      quality-review.md
+    schemas/
+      plan.schema.json
+      decision.schema.json
+    assets/
+    examples/
+```
+
+把现有 `fashion_live_v1.json` 迁移为第一个完整 Skill：
+
+```text
+/fashion-live-clip
+```
+
+保留旧 JSON 兼容加载器，旧任务仍能继续运行。
+
+## 2. Skill清单
+
+客户端启动时扫描所有 Skill，生成：
+
+```json
+{
+  "skill_id": "fashion-live-clip",
+  "command": "/fashion-live-clip",
+  "name": "服装直播高光切片",
+  "version": "1.1.0",
+  "enabled": true,
+  "description": "从服装直播中选择爆点、商品展示和价格片段",
+  "capabilities": [
+    "asr",
+    "segment_classification",
+    "jianying_draft",
+    "export"
+  ]
+}
+```
+
+## 3. Skills页面
+
+实现截图中类似的功能：
+
+- 导入文件夹；
+- 导入 ZIP；
+- 启用/禁用；
+- 查看 `SKILL.md`；
+- 使用此 Skill；
+- 删除；
+- 查看版本和使用次数；
+- 显示可触发关键词；
+- 显示要求的模型能力。
+
+## 4. Skill安全校验
+
+导入时检查：
+
+- `skill_id` 是否重复；
+- JSON Schema是否合法；
+- 最大重剪次数不超过3；
+- 是否禁止随机素材兜底；
+- 是否引用不存在的提示词或资源；
+- ZIP是否包含目录穿越路径；
+- Skill不能携带任意可执行脚本，除非以后增加受信任签名机制。
+
+### 第二阶段验收
+
+- 可以导入文件夹和ZIP；
+- `/fashion-live-clip` 可被Agent识别；
+- Skill启用状态重启后保留；
+- 每个任务锁定 Skill版本和SHA-256；
+- 删除 Skill不影响历史任务中的配置快照。
+
+---
+
+# 四、第三阶段：模型 Provider 与 Profile
+
+## 1. Provider统一接口
+
+新增：
+
+```text
+live_clip_agent/models/
+  base.py
+  registry.py
+  openai_provider.py
+  anthropic_provider.py
+  dashscope_provider.py
+  openai_compatible_provider.py
+  local_provider.py
+```
+
+统一能力接口：
+
+```python
+class ModelProvider:
+    def text(self, request): ...
+    def structured(self, request, schema): ...
+    def vision(self, request): ...
+    def audio(self, request): ...
+    def health_check(self): ...
+    def list_models(self): ...
+```
+
+Provider需要声明能力：
+
+```json
+{
+  "text": true,
+  "structured_output": true,
+  "vision": true,
+  "audio": false,
+  "tool_calling": true
+}
+```
+
+如果用户为步骤3选择不支持音频的模型，客户端必须提前阻止，而不是运行中失败。
+
+## 2. 模型 Profile
+
+新增：
+
+```text
+config/model_profiles/
+  qwen_default.json
+  gpt_supervisor_qwen_media.json
+  claude_supervisor_qwen_media.json
+  custom_compatible.json
+```
+
+示例：
+
+```json
+{
+  "profile_id": "gpt_supervisor_qwen_media",
+  "name": "GPT总控 + 千问多媒体",
+  "supervisor": {
+    "provider": "openai",
+    "model": "由接口返回或用户填写的模型ID"
+  },
+  "steps": {
+    "asr_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "segment_classification": {
+      "mode": "follow_supervisor"
+    },
+    "vision_match": {
+      "provider": "dashscope",
+      "model": "qwen-vl-plus"
+    },
+    "subtitle_refine": {
+      "mode": "follow_supervisor"
+    },
+    "quality_review": {
+      "mode": "follow_supervisor"
+    }
+  }
+}
+```
+
+## 3. “跟随总控”规则
+
+某步骤选择 `follow_supervisor` 时：
+
+1. 检查总控模型是否支持所需能力；
+2. 支持则直接使用；
+3. 不支持则使用 Profile中的备用模型；
+4. 没有备用模型则在任务开始前报告配置错误。
+
+例如，音频步骤不能自动调用一个不支持音频输入的文本模型。
+
+## 4. 模型凭据
+
+API Key存储方式：
+
+- 优先使用 Windows Credential Manager；
+- 环境变量作为兼容方式；
+- SQLite只保存凭据引用，不保存明文；
+- 日志自动脱敏；
+- 导出的任务包不能包含密钥。
+
+## 5. 客户端模型页面
+
+增加：
+
+- Provider选择；
+- API地址；
+- API Key；
+- 获取模型列表；
+- 自定义模型ID；
+- 连通性测试；
+- 总控模型选择；
+- 各步骤“跟随总控/独立模型”；
+- 保存为模型 Profile。
+
+关于“GPT-5.6、Claude、Codex”：
+
+- 客户端显示实际 API 返回的模型ID；
+- 支持自定义模型ID；
+- 不硬编码或伪造未开放的模型；
+- Codex/Claude Code后续作为外部 Agent Runtime接入，不和基础模型API混为一类。
+
+### 第三阶段验收
+
+- Qwen现有流程不改配置仍可运行；
+- 可以将步骤4切换到其他文本模型；
+- 可以将步骤6切换到其他视觉模型；
+- 能力不匹配时任务创建前阻止；
+- 每个任务保存完整模型 Profile快照和哈希；
+- API Key不出现在日志和任务 JSON 中。
+
+---
+
+# 五、第四阶段：总控 Agent
+
+## 1. 总控 Agent工具集
+
+总控模型只允许调用：
+
+```text
+inspect_source
+load_skill
+create_edit_plan
+run_pipeline_step
+inspect_step_result
+create_checkpoint
+restore_checkpoint
+classify_failure
+retry_step
+switch_step_model
+open_draft
+export_video
+recover_editor
+verify_output
+pause_task
+complete_task
+```
+
+明确禁止：
+
+- 任意Shell命令；
+- 任意文件删除；
+- 自由鼠标坐标点击；
+- 自动购买剪映会员；
+- 绕过质量门禁；
+- 虚构商品、价格和字幕。
+
+## 2. Agent循环
+
+每一轮执行：
+
+```text
+读取任务状态
+→ 读取Skill约束
+→ 读取最近检查点与证据
+→ 模型返回结构化动作
+→ 程序校验动作
+→ 执行一个动作
+→ 保存结果
+→ 进入下一轮
+```
+
+模型返回必须符合 Schema：
+
+```json
+{
+  "action": "retry_step",
+  "step": 4,
+  "strategy": "reclassify",
+  "model_override": null,
+  "reason": "分类覆盖率不足，但ASR内容完整",
+  "confidence": 0.88
+}
+```
+
+程序验证：
+
+- 动作是否允许；
+- 重试次数是否超限；
+- 模型是否支持能力；
+- 是否需要用户授权；
+- 是否会覆盖已验证成片。
+
+## 3. Agent失败分类
+
+统一错误码：
+
+```text
+material_missing
+asr_incomplete
+model_invalid_output
+model_coverage_low
+skill_material_mismatch
+draft_invalid
+export_media_failed
+editor_cleanup_failed
+quality_gate_failed
+provider_unavailable
+human_decision_required
+```
+
+步骤4的处理：
+
+- 素材缺内容：停止或请求切换 Skill；
+- 模型格式错误：同模型严格重试；
+- 覆盖率不足：备用模型重试；
+- Skill过严：建议其他 Skill，默认不静默更换；
+- 样式包问题：只影响包装步骤，不归类为步骤4素材失败。
+
+## 4. 成本和循环控制
+
+每任务限制：
+
+- Agent最大决策轮数；
+- 每步骤最大模型重试次数；
+- 最大重剪3轮；
+- 最大Provider切换次数；
+- 最大Token或费用预算；
+- 超限自动暂停并报告。
+
+### 第四阶段验收
+
+- Agent能够完成从素材分析到导出的完整闭环；
+- 步骤4模型输出错误时自动恢复；
+- 素材不满足时不会强行生产；
+- 导出完成但弹窗失败时只恢复编辑器；
+- Agent不会越过允许动作列表；
+- 所有决策均有理由、模型、耗时和证据记录。
+
+---
+
+# 六、第五阶段：Agent聊天工作台
+
+## 1. Agent页面
+
+支持自然语言：
+
+```text
+帮我把这个服装直播剪成60秒以内，爆点放在开头，
+保留商品工艺和价格，不要水印。
+```
+
+也支持显式调用：
+
+```text
+/fashion-live-clip
+剪成60秒高光，步骤4使用当前总控模型。
+```
+
+## 2. 任务卡片
+
+执行中展示：
+
+```text
+执行中
+Skill：/fashion-live-clip
+总控模型：GPT/Claude/Qwen
+当前步骤：4 切割排序
+当前动作：第二次结构化分类
+检查点：before_step_04
+```
+
+完成后展示：
+
+- 输出成片；
+- 查看剪辑计划；
+- 查看Agent决策；
+- 查看步骤差异；
+- 恢复此版本；
+- 从检查点重跑；
+- 换模型重跑；
+- 打开剪映草稿。
+
+## 3. 对话与任务分离
+
+一次对话可以生成多个任务，但每个任务必须拥有独立的：
+
+- Skill快照；
+- 模型 Profile快照；
+- 剪辑计划；
+- 草稿；
+- 检查点；
+- 决策记录；
+- 导出状态；
+- 质量报告。
+
+---
+
+# 七、数据库迁移
+
+现有 SQLite 增加表：
+
+```text
+model_profiles
+providers
+skills
+agent_sessions
+agent_messages
+agent_decisions
+task_checkpoints
+task_events
+task_artifacts
+```
+
+`jobs` 增加：
+
+```text
+skill_id
+skill_snapshot_path
+model_profile_id
+model_snapshot_path
+agent_session_id
+current_step
+last_completed_step
+next_action
+media_export_status
+editor_cleanup_status
+checkpoint_id
+```
+
+迁移必须：
+
+- 自动备份原数据库；
+- 保留现有任务；
+- 旧任务字段允许为空；
+- 迁移失败时回滚；
+- 不修改已有视频和草稿文件。
+
+---
+
+# 八、实施批次
+
+建议按下面六个可独立验收的提交批次推进：
+
+1. **执行内核稳定化**  
+   导出状态拆分、MP4保护、连续任务和断点恢复。
+
+2. **Skill包系统**  
+   Skill目录、导入、启停、Markdown预览、任务快照。
+
+3. **模型系统**  
+   Provider接口、Profile、能力检查、凭据存储、步骤模型注入。
+
+4. **总控 Agent**  
+   工具注册、结构化决策、错误分类、重试和恢复。
+
+5. **Agent工作台 UI**  
+   对话、斜杠 Skill、运行状态、检查点、差异和恢复按钮。
+
+6. **无人值守测试与打包**  
+   两条、十条连续视频，崩溃恢复，模型切换，安装包升级验证。
+
+---
+
+# 九、首个可用版本范围
+
+第一版建议包含：
+
+- `/fashion-live-clip` 和 `/highlight-60s` 两个 Skill；
+- DashScope、OpenAI、Anthropic和OpenAI-compatible四类 Provider；
+- 一个总控模型；
+- 步骤3/4/6/7可独立覆盖模型；
+- Agent监视完整12步流程；
+- 步骤级检查点；
+- 导出成片保护；
+- 客户端重启续跑；
+- 两条及十条视频连续队列；
+- Agent聊天输入与斜杠 Skill调用；
+- 查看决策、日志、质量报告和恢复版本。
+
+第二版再加入：
+
+- Codex/Claude Code外部 Runtime；
+- 自动生成或编辑 Skill；
+- 多成片方案比较；
+- 成片视觉质量评分；
+- Token和费用统计；
+- Skill签名与共享市场。
+
+完成上述第一版后，当前项目就会从“固定剪映脚本客户端”升级成真正的：
+
+> 可选择模型、可安装 Skill、可对话下任务、可自主监视和恢复的剪辑 Agent 客户端。

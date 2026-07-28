@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "profile_id": "anthropic_supervisor_qwen_media",
+  "name": "Claude 总控 + 千问多媒体",
+  "version": "1.0.0",
+  "description": "总控和文本分类使用 Anthropic 模型，音频及视觉使用千问专用模型。",
+  "supervisor": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5"
+  },
+  "steps": {
+    "asr_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "segment_classification": {
+      "mode": "follow_supervisor"
+    },
+    "vision_match": {
+      "provider": "dashscope",
+      "model": "qwen-vl-plus"
+    },
+    "subtitle_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "quality_review": {
+      "mode": "follow_supervisor"
+    }
+  }
+}

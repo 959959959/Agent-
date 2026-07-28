@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local/live-clip-agent/manifest.schema.json",
+  "title": "Authorized Asset Manifest",
+  "type": "object",
+  "required": ["schema_version", "manifest_id", "version", "assets"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["asset_id", "kind", "license", "sha256"]
+      }
+    }
+  }
+}

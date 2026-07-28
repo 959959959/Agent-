@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "profile_id": "openai_supervisor_qwen_media",
+  "name": "GPT 总控 + 千问多媒体",
+  "version": "1.0.0",
+  "description": "总控和文本分类使用 OpenAI 模型，音频及视觉使用千问专用模型。模型 ID 可在文件中替换为账号实际开放的型号。",
+  "supervisor": {
+    "provider": "openai",
+    "model": "gpt-5.2"
+  },
+  "steps": {
+    "asr_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "segment_classification": {
+      "mode": "follow_supervisor"
+    },
+    "vision_match": {
+      "provider": "dashscope",
+      "model": "qwen-vl-plus"
+    },
+    "subtitle_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "quality_review": {
+      "mode": "follow_supervisor"
+    }
+  }
+}

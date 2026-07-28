@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "skill_id": "fashion_live_cn",
+  "command": "/fashion-live-clip",
+  "name": "服装直播高光切片",
+  "version": "1.1.0",
+  "description": "从服装直播中选择爆点、商品展示和价格片段，生成可追溯短片。",
+  "live_type": "fashion_ecommerce",
+  "models": {"classification": "qwen-plus"},
+  "output": {"max_clips_per_live": 20, "min_content_score": 0.7},
+  "duration": {"min_seconds": 12, "target_seconds": 24, "max_seconds": 60},
+  "hook": {"deadline_seconds": 4, "allowed_categories": ["爆点", "痛点"]},
+  "selection": {"min_segment_ms": 1000, "dedupe_source_overlap_ratio": 0, "candidate_max_gap_ms": 2000},
+  "ranking": {"weights":{"hook":0.2,"product":0.15,"visual":0.15,"price":0.1,"emotion":0.1,"information_density":0.1,"semantic_complete":0.1,"av_consistency":0.05,"case_similarity":0.05}},
+  "categories": [
+    {"id":"hook","label":"爆点","order":10,"purpose":"开头钩子","description":"品质背书、稀缺感、供应链、品牌历史或明确利益点","keywords":["品质","原版","独家","稀缺","供应链","正品","原创","太美","太漂亮"],"required":true,"max_count":1},
+    {"id":"pain","label":"痛点","order":20,"purpose":"购买痛点","description":"价格落差、品质对比、稀缺焦虑或搭配难题","keywords":["太贵","买不起","差距","限量","难搭","显胖","不值"],"required":false,"max_count":1},
+    {"id":"product_demo","label":"展示衣服","order":30,"purpose":"商品卖点与展示","description":"面料、版型、做工、细节、穿着效果和搭配建议","keywords":["面料","版型","材质","细节","做工","走线","剪裁","刺绣","透气","柔软","搭配","上身"],"required":true,"max_count":8},
+    {"id":"quote","label":"金句","order":40,"purpose":"价值表达","description":"能独立理解且与商品气质一致的价值表达","keywords":["值得","选择","自信","优雅","经典","品质","态度","喜欢"],"required":false,"max_count":1},
+    {"id":"price_cta","label":"价格","order":50,"purpose":"价格与行动指令","description":"有原直播证据的真实价格、上车或上链接指令","keywords":["元","块钱","价格","上车","上链接","开个","到手"],"required":false,"max_count":1}
+  ],
+  "context_rules":{"single_product_or_topic":true,"pronoun_resolution_required":true,"facts_require_evidence":true},
+  "subtitle_rules":{"max_chars_per_line":15,"verify_product_names":true,"verify_prices_and_numbers":true},
+  "packaging_rules":{"allowed_style_pack_ids":["fashion_clean_red","fashion_editorial_green","fashion_high_contrast","fashion_soft_coral","fashion_modern_mono","fashion_fresh_yellow"],"max_consecutive_same_pack":1,"max_transitions":2,"max_flower_texts":3},
+  "quality_gates":{"duration_tolerance_seconds":0.6,"require_audio":true,"require_video":true,"require_traceability":true,"source_overlap_ratio_max":0,"similarity_threshold":null},
+  "failure_policy":{"max_recut_rounds":3,"allow_random_fallback":false,"official_output_requires_all_gates":true}
+}

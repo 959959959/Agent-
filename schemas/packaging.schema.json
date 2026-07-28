@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local/live-clip-agent/packaging.schema.json",
+  "title": "Packaging Semantics",
+  "type": "object",
+  "required": ["semantic_role", "start_ms", "duration_ms"],
+  "properties": {
+    "semantic_role": {"type": "string", "minLength": 1},
+    "start_ms": {"type": "integer", "minimum": 0},
+    "duration_ms": {"type": "integer", "minimum": 1},
+    "platform_mapping": {
+      "type": "object",
+      "properties": {
+        "windows": {"type": "object"},
+        "macos": {"type": "object"},
+        "fallback_asset_id": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

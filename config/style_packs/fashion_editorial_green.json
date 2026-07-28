@@ -1,0 +1,1 @@
+{"schema_version":1,"style_pack_id":"fashion_editorial_green","name":"编辑绿","version":"1.0.0","colors":{"primary":"#1B4332","accent":"#E9C46A","text":"#FFFFFF"},"fonts":{"title":"Microsoft YaHei","subtitle":"Microsoft YaHei"},"packaging":[{"semantic_role":"hook_title"},{"semantic_role":"detail_label"}],"audio":{"bgm_profile":"editorial"}}
