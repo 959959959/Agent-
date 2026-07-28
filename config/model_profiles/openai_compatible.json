@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "profile_id": "openai_compatible",
+  "name": "兼容接口总控 + 千问多媒体",
+  "version": "1.0.0",
+  "description": "通过 OpenAI-compatible 地址接入自定义或本地总控模型。",
+  "supervisor": {
+    "provider": "openai_compatible",
+    "model": "custom-agent-model"
+  },
+  "steps": {
+    "asr_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "segment_classification": {
+      "mode": "follow_supervisor"
+    },
+    "vision_match": {
+      "provider": "dashscope",
+      "model": "qwen-vl-plus"
+    },
+    "subtitle_refine": {
+      "provider": "dashscope",
+      "model": "qwen3.5-omni-flash"
+    },
+    "quality_review": {
+      "mode": "follow_supervisor"
+    }
+  }
+}

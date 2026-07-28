@@ -1,0 +1,17 @@
+{
+  "name": "Jianying 5.x-7.x",
+  "min_major": 5,
+  "max_major": 7,
+  "points": {
+    "home_latest_draft": [0.18, 0.38],
+    "editor_export": [0.947, 0.047],
+    "dialog_name": [0.50, 0.22],
+    "dialog_path": [0.50, 0.31],
+    "dialog_export": [0.83, 0.91]
+  },
+  "candidate_points": {
+    "home_latest_draft": [[0.18, 0.38], [0.285, 0.51]],
+    "editor_export": [[0.947, 0.047], [0.94, 0.06]],
+    "dialog_export": [[0.83, 0.91], [0.82, 0.90]]
+  }
+}

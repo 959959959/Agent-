@@ -1,0 +1,41 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Build and packaged application output
+build*/
+dist*/
+*.spec
+
+# Local tools and editor state
+.idea/
+.vscode/
+.codex_tmp/
+.agents/
+
+# Runtime output
+*.log
+*.bak
+*.tmp
+*.pid
+视频分析报告输出/
+jianying_ui_diagnostic.txt
+
+# Local secrets and certificates
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini

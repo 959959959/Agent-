@@ -1,0 +1,1 @@
+{"schema_version":1,"style_pack_id":"fashion_high_contrast","name":"高对比黑黄","version":"1.0.0","colors":{"primary":"#111111","accent":"#FFD60A","text":"#FFFFFF"},"fonts":{"title":"Microsoft YaHei","subtitle":"Microsoft YaHei"},"packaging":[{"semantic_role":"hook_title"},{"semantic_role":"price_pop"}],"audio":{"bgm_profile":"punchy"}}
