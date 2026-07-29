@@ -36,7 +36,7 @@ def do_asr(draft_path):
 
     import dashscope
     from dashscope import MultiModalConversation
-    dashscope.api_key = os.environ.get('DASHSCOPE_API_KEY', 'sk-c93191e7f62a4758b4f6e8a8c68768ef')
+    dashscope.api_key = os.environ.get('DASHSCOPE_API_KEY', '')
 
     audio_uri = f"data:audio/mp3;base64,{audio_b64}"
 

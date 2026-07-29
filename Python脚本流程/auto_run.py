@@ -15,7 +15,11 @@ from datetime import datetime
 from pathlib import Path
 
 from live_clip_agent.contracts import ContractError, load_skill
-from jianying_compat import discover_jianying, sync_draft_index
+from jianying_compat import (
+    discover_jianying,
+    draft_storage_format,
+    sync_draft_index,
+)
 
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)).resolve()
@@ -184,6 +188,14 @@ def snapshot(draft: Path, step_number: int) -> Path:
 
 
 def validate_draft(draft: Path) -> None:
+    storage = draft_storage_format(draft)
+    if not storage["legacy_plaintext_writable"]:
+        if storage["migrated_89"]:
+            raise RuntimeError(
+                "该草稿已由剪映 8.9 原生封装，当前流水线的 5.9 明文写入步骤已被门禁阻止，"
+                "以免覆盖后出现编辑器白屏"
+            )
+        raise RuntimeError("草稿不是可写的明文 JSON 格式")
     content: dict | None = None
     for name in ("draft_content.json", "draft_info.json", "template-2.tmp"):
         path = draft / name
@@ -220,7 +232,13 @@ def validate_draft(draft: Path) -> None:
     sync_draft_index(draft)
 
 
-def run_step(step: Step, video: Path | None, draft: Path | None, bgm: int) -> None:
+def run_step(
+    step: Step,
+    video: Path | None,
+    draft: Path | None,
+    bgm: int,
+    bgm_name: str | None = None,
+) -> None:
     if step.number == 10 and bgm == 0:
         print("步骤 10：已关闭 BGM，跳过")
         return
@@ -235,6 +253,8 @@ def run_step(step: Step, video: Path | None, draft: Path | None, bgm: int) -> No
         command = _script_command(script) + [str(draft)]
         if step.number == 10:
             command += ["--bgm", str(bgm)]
+            if bgm_name:
+                command += ["--bgm-name", bgm_name]
     env = os.environ.copy()
     env["JIANJI_NO_OPEN_DRAFT"] = "1"
     print(f"\n{'=' * 68}\n步骤 {step.number:02d}：{step.name}\n{'=' * 68}")
@@ -255,7 +275,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--draft", help="已有草稿名称或目录，适合断点续跑")
     parser.add_argument("--start-from", type=int, default=1, choices=range(1, 13))
     parser.add_argument("--stop-after", type=int, choices=range(1, 13))
-    parser.add_argument("--bgm", type=int, default=10, choices=[0, 6, 7, 8, 9, 10])
+    parser.add_argument("--bgm", type=int, default=10, choices=[0, 1, 2, 3, 4, 6, 7, 8, 9, 10])
+    parser.add_argument("--bgm-name", help="按名称选择“7月28日”素材草稿中的 BGM")
     parser.add_argument("--no-watermark", action="store_true", help="兼容旧命令；步骤11目前已禁用")
     parser.add_argument("--open-final", action="store_true", help="完成后启动剪映并打开草稿")
     parser.add_argument("--continue-on-error", action="store_true", help="失败后继续执行后续步骤")
@@ -313,7 +334,7 @@ def main() -> int:
                 backup = snapshot(draft, step.number)
                 last_backup = str(backup)
                 print(f"草稿快照：{backup}")
-            run_step(step, video, draft, args.bgm)
+            run_step(step, video, draft, args.bgm, args.bgm_name)
             if step.number == 1:
                 draft = newest_created_draft(before)
                 print(f"已识别新草稿：{draft}")

@@ -120,22 +120,29 @@ def find_jianying_window(timeout: int):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         candidates = []
-        for native in Desktop(backend="win32").windows(visible_only=False):
+        for native in Desktop(backend="win32").windows(visible_only=True):
             title = native.window_text() or ""
             rect = native.rectangle()
             if not is_jianying_title(title) or rect.width() < 700 or rect.height() < 500:
                 continue
             try:
-                if not native.is_visible():
-                    native.restore()
+                attached = desktop().window(handle=native.handle)
             except Exception:
-                pass
-            try:
-                candidates.append(desktop().window(handle=native.handle))
-            except Exception:
-                candidates.append(native)
+                attached = native
+            candidates.append((title, attached))
         if candidates:
-            return max(candidates, key=lambda item: item.rectangle().width())
+            def rank(item):
+                title, window = item
+                normalized = title.casefold()
+                title_score = (
+                    4 if "剪映专业版" in title
+                    else 3 if "剪映" in title
+                    else 2 if "capcut" in normalized
+                    else 1
+                )
+                return title_score, window.rectangle().width() * window.rectangle().height()
+
+            return max(candidates, key=rank)[1]
         time.sleep(0.5)
     return None
 

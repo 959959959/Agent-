@@ -22,8 +22,11 @@ from live_clip_agent.timeline import build_timeline, validate_timeline
 from live_clip_agent.gpu_runtime import configure_cuda_runtime, cuda_bin_dirs
 from auto_run import validate_draft
 from jianying_compat import (
+    DraftWriteCompatibilityError,
     draft_health,
     draft_identity,
+    draft_storage_format,
+    load_legacy_writable_draft,
     load_profiles,
     profile_points,
     read_draft_content,
@@ -428,6 +431,29 @@ class LiveClipAgentTests(unittest.TestCase):
             evidence = open_draft.wait_for_editor(Path("draft"), 1, 0)
         self.assertFalse(evidence["verified"])
 
+    def test_open_draft_requires_target_activity_without_lock(self):
+        import open_draft
+
+        rect = SimpleNamespace(width=lambda: 1040, height=lambda: 838)
+        info = SimpleNamespace(class_name="QQuickWindow", control_type="Window")
+        editor = SimpleNamespace(
+            descendants=lambda: [], element_info=info,
+            window_text=lambda: "剪映专业版", rectangle=lambda: rect,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            draft = Path(temp)
+            (draft / "draft_content.json").write_text("{}", encoding="utf-8")
+            with (
+                patch.object(open_draft, "find_jianying_window", return_value=editor),
+                patch.object(open_draft, "wait_for_draft_open", return_value=False),
+                patch.object(open_draft, "draft_identity", return_value={"index_consistent": True}),
+                patch.object(open_draft.time, "sleep"),
+                patch.object(open_draft.time, "monotonic", side_effect=[0, 0, 2]),
+            ):
+                evidence = open_draft.wait_for_editor(draft, 1, time.time() + 60)
+        self.assertFalse(evidence["verified"])
+        self.assertFalse(evidence["draft_activity_verified"])
+
     def test_jianying_89_launches_through_installed_dispatcher(self):
         from jianying_compat import jianying_launch_command
 
@@ -440,8 +466,68 @@ class LiveClipAgentTests(unittest.TestCase):
             launcher.touch()
             executable.touch()
             command = jianying_launch_command(executable, "--draft_path=C:/draft")
-        self.assertEqual(command[:2], [str(launcher), "--src3"])
-        self.assertEqual(command[2], "--draft_path=C:/draft")
+            self.assertEqual(command[:2], [str(launcher), "--src3"])
+            self.assertEqual(command[2], "--draft_path=C:/draft")
+            self.assertNotIn("--disable-gpu", command)
+
+    def test_jianying_89_bootstrap_preserves_timeline_gpu_renderer(self):
+        from jianying_compat import jianying_bootstrap_command
+
+        with tempfile.TemporaryDirectory() as temp:
+            apps = Path(temp) / "Apps"
+            version = apps / "8.9.0.13361"
+            version.mkdir(parents=True)
+            launcher = apps / "JianyingPro.exe"
+            executable = version / "JianyingPro.exe"
+            launcher.touch()
+            executable.touch()
+            command = jianying_bootstrap_command(executable)
+            self.assertEqual(command[:2], [str(launcher), "--src3"])
+            self.assertNotIn("--disable-gpu", command)
+
+    def test_jianying_89_stops_before_pinning_and_bootstrapping_home(self):
+        import open_draft
+
+        executable = Path("C:/Apps/8.9.0.13361/JianyingPro.exe")
+        draft = Path("C:/draft")
+        calls = []
+        memory = SimpleNamespace(
+            learned_strategies=lambda action: [],
+            score=lambda action, name: 0,
+            record=lambda *args, **kwargs: None,
+        )
+        with (
+            patch.object(open_draft, "sync_draft_index", return_value={}),
+            patch.object(open_draft, "draft_health", return_value={}),
+            patch.object(open_draft, "JianyingStrategyMemory", return_value=memory),
+            patch.object(open_draft, "_restart_jianying", side_effect=lambda: calls.append("stop")),
+            patch.object(open_draft, "pin_draft_on_home", side_effect=lambda path: calls.append("pin") or {"files": {}}),
+            patch.object(open_draft, "restore_home_pin"),
+            patch.object(open_draft, "find_jianying_window", return_value=SimpleNamespace(set_focus=lambda: None)),
+            patch.object(open_draft, "click_first_draft", return_value=True),
+            patch.object(open_draft, "wait_for_editor", return_value={"verified": True}),
+            patch.object(open_draft.subprocess, "Popen", side_effect=lambda *args, **kwargs: calls.append("launch")),
+        ):
+            selected, evidence = open_draft.open_draft("draft", draft, executable, 30)
+        self.assertEqual(selected, "pinned_home_card_0")
+        self.assertTrue(evidence["verified"])
+        self.assertEqual(calls[:3], ["stop", "pin", "launch"])
+
+    def test_jianying_89_sealed_draft_is_never_treated_as_plaintext_writable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            draft = Path(temp)
+            (draft / "draft_content.json").write_text("base64-encrypted-content", encoding="ascii")
+            (draft / "draft_info.json").write_text(
+                json.dumps({"new_version": "110.0.0", "tracks": []}), encoding="utf-8"
+            )
+            (draft / "draft_meta_info.json").write_text(
+                json.dumps({"draft_new_version": "139.0.0"}), encoding="utf-8"
+            )
+            status = draft_storage_format(draft)
+            self.assertTrue(status["sealed_primary"])
+            self.assertFalse(status["legacy_plaintext_writable"])
+            with self.assertRaisesRegex(DraftWriteCompatibilityError, "8.9"):
+                load_legacy_writable_draft(draft)
 
     def test_exporter_returns_busy_when_cross_process_lock_times_out(self):
         import auto_exporter
@@ -502,26 +588,32 @@ class LiveClipAgentTests(unittest.TestCase):
             ):
                 self.assertFalse(editor_is_verified_for_draft(editor, draft, state))
 
-    def test_open_draft_restores_hidden_jianying_main_window(self):
+    def test_open_draft_ignores_hidden_host_and_selects_visible_product_window(self):
         import open_draft
 
         rect = SimpleNamespace(width=lambda: 1040, height=lambda: 838)
-        native = SimpleNamespace(
+        hidden = SimpleNamespace(
             window_text=lambda: "JianyingPro",
             rectangle=lambda: rect,
             is_visible=lambda: False,
             restore=unittest.mock.Mock(),
             handle=123,
         )
+        visible = SimpleNamespace(
+            window_text=lambda: "剪映专业版",
+            rectangle=lambda: rect,
+            is_visible=lambda: True,
+            handle=456,
+        )
         attached = SimpleNamespace(rectangle=lambda: rect)
         uia = SimpleNamespace(window=lambda handle: attached)
-        win32 = SimpleNamespace(windows=lambda visible_only: [native])
+        win32 = SimpleNamespace(windows=lambda visible_only: [visible] if visible_only else [hidden, visible])
 
         with patch("pywinauto.Desktop", side_effect=[win32, uia]):
             result = open_draft.find_jianying_window(1)
 
         self.assertIs(result, attached)
-        native.restore.assert_called_once()
+        hidden.restore.assert_not_called()
 
     def test_export_completion_surface_requires_publish_share_evidence(self):
         from auto_exporter import _is_export_completion_surface
@@ -791,8 +883,25 @@ class LiveClipAgentTests(unittest.TestCase):
     def test_jianying_version_profiles_cover_legacy_and_modern(self):
         profiles = load_profiles(ROOT / "config/jianying_ui_profiles")
         self.assertTrue(any(item.min_major <= 5 <= item.max_major for item in profiles))
+        self.assertTrue(any(item.min_major == item.max_major == 8 for item in profiles))
         self.assertTrue(any(item.min_major <= 11 <= item.max_major for item in profiles))
         self.assertTrue(any(item.min_major <= 20 <= item.max_major for item in profiles))
+
+    def test_jianying_89_uses_measured_export_coordinates(self):
+        profile = select_profile(
+            Path("C:/Apps/8.9.0.13361/JianyingPro.exe"),
+            ROOT / "config/jianying_ui_profiles",
+        )
+        self.assertEqual(profile.name, "Jianying 8.x")
+        self.assertEqual(profile.editor_export, (0.916, 0.013))
+        self.assertIn((0.945, 0.045), profile_points(profile, "editor_export"))
+
+    def test_jianying_9_keeps_modern_profile(self):
+        profile = select_profile(
+            Path("C:/Apps/9.0.0.1/JianyingPro.exe"),
+            ROOT / "config/jianying_ui_profiles",
+        )
+        self.assertEqual(profile.name, "Jianying 9.x-11.x")
 
     def test_future_jianying_uses_multi_point_fallback_profile(self):
         profile = select_profile(
@@ -810,6 +919,26 @@ class LiveClipAgentTests(unittest.TestCase):
             expected = {"id": "DRAFT", "duration": 123, "tracks": []}
             (draft / "draft_info.json").write_text(json.dumps(expected), encoding="utf-8")
             self.assertEqual(read_draft_content(draft), expected)
+
+    def test_fully_sealed_89_draft_uses_root_identity_without_plaintext_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            draft = root / "sealed"
+            draft.mkdir()
+            (draft / "draft_content.json").write_text("sealed-content", encoding="ascii")
+            (draft / "draft_meta_info.json").write_text("sealed-meta", encoding="ascii")
+            (root / "root_meta_info.json").write_text(json.dumps({
+                "all_draft_store": [{
+                    "draft_fold_path": draft.as_posix(),
+                    "draft_id": "SEALED-ID",
+                    "draft_name": "sealed",
+                    "draft_new_version": "139.0.0",
+                }]
+            }), encoding="utf-8")
+            identity = draft_identity(draft)
+            self.assertEqual(identity["draft_id"], "SEALED-ID")
+            self.assertTrue(identity["index_consistent"])
+            self.assertEqual(draft_health(draft)["track_count"], 0)
 
     def test_jianying_version_and_relative_coordinates(self):
         self.assertEqual(version_tuple(Path("C:/Apps/8.9.0.13361/JianyingPro.exe")), (8, 9, 0, 13361))

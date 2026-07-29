@@ -78,14 +78,21 @@ def discover_jianying() -> Path | None:
 def jianying_launch_command(executable: Path, *arguments: str) -> list[str]:
     """Launch through the installed dispatcher so Jianying initializes CEF/QML.
 
-    Starting a versioned JianyingPro.exe directly on 8.9 can leave only a
-    white VEBrowserWidget.  The Start-menu dispatcher supplies the channel
-    argument and then forwards draft arguments to the active version.
+    The installed launcher uses src3 for a normal 8.9 desktop start. Starting
+    the versioned executable directly bypasses its shell-process setup.
     """
     launcher = executable.parent.parent / "JianyingPro.exe"
     if launcher.is_file():
         return [str(launcher), "--src3", *arguments]
     return [str(executable), *arguments]
+
+
+def jianying_bootstrap_command(executable: Path) -> list[str]:
+    """Cold-start Jianying's full home UI before forwarding draft arguments."""
+    launcher = executable.parent.parent / "JianyingPro.exe"
+    if launcher.is_file():
+        return [str(launcher), "--src3"]
+    return [str(executable)]
 
 
 def _as_point(value: Any, default: tuple[float, float]) -> tuple[float, float]:
@@ -301,6 +308,74 @@ def read_json(path: Path, attempts: int = 10, delay: float = 0.1) -> dict[str, A
     return data
 
 
+class DraftWriteCompatibilityError(RuntimeError):
+    """Raised before legacy plaintext writers can corrupt a sealed 8.9 draft."""
+
+
+def _json_object_or_none(path: Path) -> dict[str, Any] | None:
+    try:
+        return read_json(path, attempts=1)
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def draft_storage_format(draft: Path) -> dict[str, Any]:
+    """Describe whether a draft can be safely edited by the legacy JSON pipeline.
+
+    Jianying 8.9 migrates a project to a sealed/base64 primary content file. Its
+    ``draft_info.json`` can remain readable, but it is only a load-side mirror and
+    must not be copied over ``draft_content.json`` or ``template-2.tmp``.
+    """
+    draft = draft.resolve()
+    primary = draft / "draft_content.json"
+    content = _json_object_or_none(primary) if primary.is_file() else None
+    info = _json_object_or_none(draft / "draft_info.json")
+    meta = _json_object_or_none(draft / "draft_meta_info.json") or {}
+    readable = content or info or {}
+    content_version = str(readable.get("new_version", ""))
+    meta_version = str(meta.get("draft_new_version", ""))
+
+    def major(value: str) -> int:
+        match = re.match(r"\s*(\d+)", value)
+        return int(match.group(1)) if match else 0
+
+    sealed_primary = primary.is_file() and content is None
+    migrated_89 = sealed_primary or major(content_version) >= 100 or major(meta_version) >= 100
+    return {
+        "primary_plaintext": content is not None,
+        "sealed_primary": sealed_primary,
+        "content_version": content_version,
+        "meta_version": meta_version,
+        "migrated_89": migrated_89,
+        "legacy_plaintext_writable": content is not None and not migrated_89,
+    }
+
+
+def load_legacy_writable_draft(draft: Path) -> dict[str, Any]:
+    """Load a legacy plaintext draft, rejecting Jianying 8.9 native storage."""
+    status = draft_storage_format(draft)
+    if not status["legacy_plaintext_writable"]:
+        if status["migrated_89"]:
+            raise DraftWriteCompatibilityError(
+                "目标草稿已是剪映 8.9 原生封装格式（主文件加密或版本 >= 100）；"
+                "当前 5.9 明文写入器不能安全修改它，否则会导致编辑器白屏。"
+                "请使用 8.9 原生写入适配器。"
+            )
+        raise DraftWriteCompatibilityError("目标草稿不是可写的明文剪映草稿")
+    return read_json(draft / "draft_content.json")
+
+
+def write_legacy_draft_files(draft: Path, content: dict[str, Any]) -> None:
+    """Atomically update the three legacy mirrors after rechecking the gate."""
+    load_legacy_writable_draft(draft)
+    encoded = json.dumps(content, ensure_ascii=False, indent=4)
+    for filename in ("draft_content.json", "draft_info.json", "template-2.tmp"):
+        target = draft / filename
+        temporary = target.with_name(target.name + ".liveclip.tmp")
+        temporary.write_text(encoded, encoding="utf-8")
+        temporary.replace(target)
+
+
 def read_draft_content(draft: Path) -> dict[str, Any]:
     """Read content from plaintext or the backups retained after encryption."""
     errors: list[Exception] = []
@@ -312,6 +387,13 @@ def read_draft_content(draft: Path) -> dict[str, Any]:
             return read_json(path)
         except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
             errors.append(exc)
+    backup_root = draft / ".backup"
+    if backup_root.is_dir():
+        for path in sorted(backup_root.glob("*.load.bak"), key=lambda item: item.stat().st_mtime, reverse=True):
+            try:
+                return read_json(path, attempts=1)
+            except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
+                errors.append(exc)
     if errors:
         raise errors[-1]
     raise FileNotFoundError(f"No readable draft content found: {draft}")
@@ -343,7 +425,12 @@ def draft_identity(draft: Path) -> dict[str, Any]:
     """
     draft = draft.resolve()
     meta = read_draft_meta(draft)
-    content = read_draft_content(draft)
+    try:
+        content = read_draft_content(draft)
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
+        # A fully sealed 8.9 project may expose no plaintext content mirror.
+        # Home/index identity is still authoritative enough for open routing.
+        content = {}
     draft_id = str(meta.get("draft_id", "")).strip()
     if not draft_id:
         raise ValueError(f"草稿缺少 draft_meta_info.draft_id：{draft}")
@@ -465,7 +552,10 @@ def executable_fingerprint(executable: Path) -> str:
 def draft_health(draft: Path) -> dict[str, Any]:
     """提供给子 Agent 的只读草稿兼容性诊断。"""
     draft = draft.resolve()
-    content = read_draft_content(draft)
+    try:
+        content = read_draft_content(draft)
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
+        content = {}
     meta = read_draft_meta(draft)
     content_duration = int(content.get("duration", 0) or 0)
     meta_duration = int(meta.get("tm_duration", 0) or 0)

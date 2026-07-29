@@ -1,6 +1,6 @@
 {
-  "name": "Jianying 8.x-11.x",
-  "min_major": 8,
+  "name": "Jianying 9.x-11.x",
+  "min_major": 9,
   "max_major": 11,
   "points": {
     "home_latest_draft": [0.288, 0.509],

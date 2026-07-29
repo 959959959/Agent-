@@ -17,6 +17,7 @@ from jianying_compat import (
     draft_health,
     draft_identity,
     jianying_launch_command,
+    jianying_bootstrap_command,
     newest_first,
     pin_draft_on_home,
     profile_points,
@@ -24,6 +25,7 @@ from jianying_compat import (
     restore_home_pin,
     select_profile,
     sync_draft_index,
+    version_tuple,
     wait_for_draft_open,
 )
 from live_clip_agent.jianying_subagent import JianyingStrategyMemory, Strategy, run_strategies
@@ -57,7 +59,7 @@ def find_jianying_window(timeout: int):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         candidates = []
-        for native in Desktop(backend="win32").windows(visible_only=False):
+        for native in Desktop(backend="win32").windows(visible_only=True):
             title = native.window_text() or ""
             rect = native.rectangle()
             if (
@@ -66,16 +68,23 @@ def find_jianying_window(timeout: int):
                 and rect.height() >= 500
             ):
                 try:
-                    if not native.is_visible():
-                        native.restore()
+                    attached = desktop().window(handle=native.handle)
                 except Exception:
-                    pass
-                try:
-                    candidates.append(desktop().window(handle=native.handle))
-                except Exception:
-                    candidates.append(native)
+                    attached = native
+                candidates.append((title, attached))
         if candidates:
-            return max(candidates, key=lambda item: item.rectangle().width())
+            def rank(item):
+                title, window = item
+                normalized = title.casefold()
+                title_score = (
+                    4 if "剪映专业版" in title
+                    else 3 if "剪映" in title
+                    else 2 if "capcut" in normalized
+                    else 1
+                )
+                return title_score, window.rectangle().width() * window.rectangle().height()
+
+            return max(candidates, key=rank)[1]
         time.sleep(0.5)
     return None
 
@@ -141,14 +150,28 @@ def editor_surface_evidence(window) -> dict[str, object]:
 
 def wait_for_editor(draft_path: Path, timeout: int, since: float) -> dict[str, object]:
     deadline = time.monotonic() + timeout
+    last_evidence: dict[str, object] | None = None
     while time.monotonic() < deadline:
         window = find_jianying_window(2)
         if window is not None:
             evidence = editor_surface_evidence(window)
             lock_verified = wait_for_draft_open(draft_path, 1, since)
+            activity_files = (
+                "draft_content.json",
+                "template-2.tmp",
+                "draft_meta_info.json",
+                "attachment_editing.json",
+                "attachment_pc_common.json",
+            )
+            draft_activity = any(
+                (draft_path / name).is_file()
+                and (draft_path / name).stat().st_mtime >= since
+                for name in activity_files
+            )
             evidence.update(
                 {
                     "lock_verified": lock_verified,
+                    "draft_activity_verified": draft_activity,
                     "identity": draft_identity(draft_path),
                 }
             )
@@ -160,11 +183,16 @@ def wait_for_editor(draft_path: Path, timeout: int, since: float) -> dict[str, o
                 or (
                     evidence["identity"]["index_consistent"]
                     and evidence["editor_ui_verified"]
+                    and draft_activity
                 )
             )
+            last_evidence = evidence
             if evidence["verified"]:
                 return evidence
         time.sleep(0.5)
+    if last_evidence is not None:
+        last_evidence["verified"] = False
+        return last_evidence
     return {"verified": False, "identity": draft_identity(draft_path)}
 
 
@@ -204,8 +232,52 @@ def click_first_draft(window, executable: Path, point=None) -> bool:
 
 
 def _restart_jianying() -> None:
-    subprocess.run(["taskkill", "/f", "/im", "JianyingPro.exe"], capture_output=True)
+    # The dispatcher and editor form a process tree. Killing by image without
+    # /t can leave the original src1 process alive, so later launches inherit
+    # stale GPU flags and invalidate compatibility tests.
+    subprocess.run(["taskkill", "/f", "/t", "/im", "JianyingPro.exe"], capture_output=True)
     time.sleep(1)
+
+
+def _window_is_blank(window) -> bool:
+    """Detect the 8.9 white host produced when src3 is used before bootstrap."""
+    try:
+        image = window.capture_as_image().convert("L").resize((64, 64))
+        values = list(image.getdata())
+        mean = sum(values) / len(values)
+        dark_ratio = sum(value < 235 for value in values) / len(values)
+        # The broken 8.9 host is virtually all white. A splash screen and the
+        # dark home UI are both valid initialization progress.
+        return mean > 245 and dark_ratio < 0.02
+    except Exception:
+        return False
+
+
+def ensure_jianying_bootstrapped(executable: Path, timeout: int = 30) -> None:
+    window = find_jianying_window(2)
+    if window is not None and not _window_is_blank(window):
+        return
+    _restart_jianying()
+    environment = os.environ.copy()
+    subprocess.Popen(
+        jianying_bootstrap_command(executable), cwd=str(executable.parent), env=environment
+    )
+    # 8.9 cold-starts its CEF home process slowly on some dual-GPU systems.
+    # Keep Qt's renderer untouched: forcing QML software mode fixes the home
+    # shell but can leave the actual timeline editor blank.
+    deadline = time.monotonic() + max(70, timeout)
+    stable_since = 0.0
+    while time.monotonic() < deadline:
+        window = find_jianying_window(2)
+        if window is not None and not _window_is_blank(window):
+            if stable_since <= 0:
+                stable_since = time.monotonic()
+            if time.monotonic() - stable_since >= 5:
+                return
+        else:
+            stable_since = 0.0
+        time.sleep(1)
+    raise TimeoutError("剪映 8.9 冷启动首页未完成，仍停留在白色宿主窗口")
 
 
 def open_draft(
@@ -220,15 +292,20 @@ def open_draft(
     health = draft_health(draft_path)
     memory = JianyingStrategyMemory(executable)
     deadline = time.monotonic() + max(5, timeout)
+    jianying_8 = version_tuple(executable)[:1] == (8,)
+    if not jianying_8:
+        ensure_jianying_bootstrapped(executable, min(30, max(10, timeout // 2)))
     strategies = [
-        Strategy(
-            "official_draft_path",
-            "process_args",
-            {"draft_from": "0", "draft_type": "0", "open_timestamp": True},
-            "builtin",
-            20,
-        ),
-        Strategy("uia_draft_card", "uia", {}, "builtin", 10),
+        *([] if jianying_8 else [
+            Strategy(
+                "official_draft_path",
+                "process_args",
+                {"draft_from": "0", "draft_type": "0", "open_timestamp": True},
+                "builtin",
+                20,
+            ),
+            Strategy("uia_draft_card", "uia", {}, "builtin", 10),
+        ]),
         *[
             Strategy(
                 f"pinned_home_card_{index}",
@@ -266,11 +343,23 @@ def open_draft(
                 )
                 subprocess.Popen(command, cwd=str(executable.parent))
             else:
-                if strategy.kind == "pinned_home":
+                if jianying_8 and strategy.kind == "pinned_home":
+                    # 8.9 reads the card order only while constructing the home
+                    # shell. Pinning after startup leaves the stale first card
+                    # visible and can open a different project. Stop first so
+                    # shutdown cannot overwrite the freshly pinned root index.
+                    _restart_jianying()
                     pin_snapshot = pin_draft_on_home(draft_path)
-                subprocess.Popen(
-                    jianying_launch_command(executable), cwd=str(executable.parent)
-                )
+                    subprocess.Popen(
+                        jianying_bootstrap_command(executable),
+                        cwd=str(executable.parent),
+                    )
+                else:
+                    if strategy.kind == "pinned_home":
+                        pin_snapshot = pin_draft_on_home(draft_path)
+                    subprocess.Popen(
+                        jianying_launch_command(executable), cwd=str(executable.parent)
+                    )
                 window = find_jianying_window(min(12, strategy_budget))
                 if window is None:
                     return {"verified": False, "reason": "window_not_found"}
