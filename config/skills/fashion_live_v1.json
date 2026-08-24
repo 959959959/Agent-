@@ -1,29 +1,146 @@
 {
   "schema_version": 1,
   "skill_id": "fashion_live_cn",
+  "contract_profile": "fashion_live_minimum_viability",
   "name": "服装带货直播切片",
-  "version": "1.0.0",
+  "version": "1.9.9",
   "live_type": "fashion_ecommerce",
   "models": {
     "classification": "qwen-plus"
   },
+  "asr_rules": {
+    "semantic_segment": true,
+    "semantic_strict": true,
+    "semantic_unit_max_chars": 14,
+    "semantic_max_sentence_ms": 5500,
+    "semantic_max_sentence_chars": 28,
+    "break_before_phrases": ["感谢大家", "小爱心", "可以吗", "没什么没什么", "是不是"],
+    "break_after_phrases": ["感谢大家", "小爱心", "可以吗", "没什么没什么", "是不是"]
+  },
+  "compatibility_rules": {
+    "allow_sealed_mirror_recovery": true
+  },
   "output": {
+    "final_videos_per_task": 1,
     "max_clips_per_live": 20,
     "min_content_score": 0.7
   },
   "duration": {
-    "min_seconds": 12,
-    "target_seconds": 24,
-    "max_seconds": 60
+    "min_seconds": 8,
+    "target_seconds": 12,
+    "max_seconds": 86400,
+    "target_range_seconds": {
+      "min": 8,
+      "max": 86400
+    },
+    "review_below_seconds": 8,
+    "allow_short_when_required_content_complete": false,
+    "short_min_seconds": 8
+  },
+  "output_modes": {
+    "default": "auto",
+    "allowed": ["single_product", "outfit_bundle"],
+    "outfit_bundle": {
+      "max_items": 3,
+      "require_each_item_spoken": true,
+      "require_each_item_visible": true,
+      "allow_full_outfit_visual": true,
+      "allow_unrelated_items": false
+    }
+  },
+  "content_policy": {
+    "strategy": "audio_first_live_refinement",
+    "priority": ["product_detail", "quote", "price", "cta"],
+    "timeline_category_order": ["hook", "quote", "product_demo", "price_cta"],
+    "target_product_detail_ms": 8000,
+    "allow_short_when_clean_product_insufficient": true,
+    "review_all_step3_product_candidates": true,
+    "listen_full_audio_before_selection": true,
+    "split_cross_category_audio_units": true,
+    "verify_audio_category_before_selection": true,
+    "deduplicate_repeated_product_claims": true,
+    "prefer_richer_duplicate_claim": true,
+    "trim_leading_address_residue": true,
+    "prevent_next_utterance_boundary_leak": true,
+    "logic_complete_over_duration": true,
+    "defer_visual_feasibility_to_step6": true,
+    "allow_late_hook_to_front": true,
+    "preserve_intra_item_semantic_order": true,
+    "allow_discarded_content_top_up": false
   },
   "hook": {
     "deadline_seconds": 4,
     "allowed_categories": ["爆点", "痛点"]
   },
+  "boundary_rules": {
+    "end_mode": "product_explanation_end",
+    "start_anchor_phrases": ["\u8fd9\u4e2a\u505a\u7684\u662f", "\u8fd9\u4ef6\u505a\u7684\u662f", "\u8fd9\u6b3e\u505a\u7684\u662f", "\u9762\u6599", "\u6750\u8d28", "\u7248\u578b", "\u505a\u5de5", "\u7ec6\u8282", "\u8d70\u7ebf", "\u526a\u88c1", "\u523a\u7ee3", "\u4e0a\u8eab", "\u7a7f\u7740\u6548\u679c", "\u642d\u914d"],
+    "end_anchor_phrases": ["\u4e00\u53f7\u94fe\u63a5", "\u4e8c\u53f7\u94fe\u63a5", "\u4e09\u53f7\u94fe\u63a5", "\u4e0a\u94fe\u63a5", "\u4e0a\u8f66", "\u62cd\u4e0b", "\u4e0b\u5355", "\u7acb\u5373\u8d2d\u4e70", "\u70b9\u51fb\u8d2d\u4e70", "\u53bb\u62cd", "\u62cd\u5b83"],
+    "lead_in_ms": 450,
+    "tail_after_end_ms": 120,
+    "use_word_timestamps": true
+  },
   "selection": {
     "min_segment_ms": 1000,
+    "allow_missing_required_when_source_absent": false,
+    "required_complete_category_ids": ["product_demo", "price_cta"],
+    "required_complete_category_min_ms": {
+      "product_demo": 2500,
+      "price_cta": 1800
+    },
+    "min_display_fragment_ms": 3000,
     "dedupe_source_overlap_ratio": 0,
-    "candidate_max_gap_ms": 2000
+    "candidate_max_gap_ms": 2000,
+    "max_merge_silence_ms": 1000,
+    "hard_boundary_on_discard": true,
+    "merge_only_adjacent_selected": true,
+    "merge_only_same_category": true,
+    "split_reorderable_topics_min_ms": 3000,
+    "allow_multimodal_approved_below_min_score": true,
+    "allow_non_contiguous_segments": true,
+    "require_end_anchor": false,
+    "preserve_continuous_product_flow": true,
+    "product_demo_only": false,
+    "enforce_clothing_display_only": true,
+    "keep_product_explanation_audio": true,
+    "keep_visual_product_demo_audio": true,
+    "recover_garment_specifications": true,
+    "recover_supply_chain_claims": true,
+    "recover_allowed_price_cta": true,
+    "recover_independent_value_statements": false,
+    "allow_independent_quote_after_cta": true,
+    "min_visual_audio_coverage_ratio": 0.65,
+    "cut_padding_ms": 0,
+    "timeline_order": "category_order",
+    "order_within_category": "source_time",
+    "audio_boundary_review": {
+      "enabled": true,
+      "strict": true,
+      "max_trials_per_segment": 24,
+      "max_start_shift_ms": 6000,
+      "max_end_backtrack_ms": 6000,
+      "max_end_extension_ms": 6000,
+      "drop_unrecoverable_segments": false
+      ,"require_final_waveform_consensus": true
+      ,"post_waveform_repair_max_trials": 12
+    },
+    "visual_matching_mode": "active_multi",
+    "active_multi_target_ms": 8000,
+    "active_multi_min_ms": 6000,
+    "active_multi_max_ms": 12000,
+    "prefer_long_same_product_visual_holds": true,
+    "active_multi_source_gap_ms": 500,
+    "allow_continuity_broll_when_visual_diversity_insufficient": false,
+    "max_step4_transition_mismatch_ms": 500,
+    "max_adjacent_visual_transition_overlap_ms": 500,
+    "strict_visual_product_type_match": true,
+    "require_model_visual_matching": true,
+    "infer_visual_product_type_from_step4": true,
+    "preserve_step4_video_when_product_unresolved": false,
+    "natural_speed_visual_matching_only": true,
+    "allowed_category_ids": [],
+    "allow_source_reuse": true,
+    "stretch_last_unique_fragment": false
   },
   "ranking": {
     "weights": {
@@ -46,7 +163,7 @@
       "purpose": "开头钩子",
       "description": "品质背书、稀缺感、供应链、品牌历史或明确利益点",
       "keywords": ["品质", "原版", "独家", "稀缺", "供应链", "做了", "正品", "原创", "太美", "太漂亮"],
-      "required": true,
+      "required": false,
       "max_count": 1
     },
     {
@@ -86,7 +203,7 @@
       "purpose": "价格与行动指令",
       "description": "有原直播证据的真实价格、上车或上链接指令",
       "keywords": ["元", "块钱", "价格", "上车", "上链接", "开个", "到手"],
-      "required": false,
+      "required": true,
       "max_count": 1
     }
   ],
@@ -95,8 +212,33 @@
     "pronoun_resolution_required": true,
     "facts_require_evidence": true
   },
+  "visual_policy": {
+    "product_identity_gate": "required",
+    "display_validity_gate": "required",
+    "unknown_identity_action": "review",
+    "conflict_identity_action": "block",
+    "detail_alignment": "ranking_only",
+    "allow_same_product_visual_reuse": true
+  },
+  "human_review": {
+    "required": false,
+    "stage": "before_draft_export",
+    "immutable_snapshot": true
+  },
+  "review_policy": {
+    "mode": "automatic",
+    "disable_human_review": true,
+    "auto_continue_threshold": 0.0,
+    "review_threshold": 0.0,
+    "audit_sample_rate": 0.0,
+    "max_auto_share": 1.0,
+    "min_feedback_samples": 30,
+    "min_samples_per_scenario": 3,
+    "critical_error_tolerance": 0,
+    "fallback_mode": "selective"
+  },
   "subtitle_rules": {
-    "max_chars_per_line": 15,
+    "max_chars_per_line": 12,
     "verify_product_names": true,
     "verify_prices_and_numbers": true
   },
@@ -109,20 +251,42 @@
       "fashion_modern_mono",
       "fashion_fresh_yellow"
     ],
+    "required_features": ["subtitle", "bgm", "transition"],
     "max_consecutive_same_pack": 1,
     "max_transitions": 2,
-    "max_flower_texts": 3
+    "flower_text_enabled": false,
+    "max_flower_texts": 0,
+    "remove_opening_flower_text": true,
+    "transition_style": "flash_black",
+    "flash_black_duration_ms": 500,
+    "flash_black_on_every_source_change": false,
+    "flash_black_only_on_product_switch": true
   },
-  "quality_gates": {
+    "quality_gates": {
+    "minimum_viability_only": true,
+    "required_delivery_evidence": ["subtitle", "bgm", "transition"],
+    "strategy_score_min": 0.72,
     "duration_tolerance_seconds": 0.6,
+    "duration_tolerance_seconds_10_30": 0.8,
     "require_audio": true,
     "require_video": true,
-    "require_traceability": true,
+    "require_traceability": false,
+    "require_product_identity": false,
+    "unknown_product_action": "review",
+    "require_valid_product_display": false,
+    "detail_alignment_mode": "ranking_only",
+    "require_human_review": false,
+    "required_packaging_evidence": [],
+    "forbid_flower_text": false,
+    "require_vertical_video": false,
+    "require_source_uniqueness": false,
+    "source_uniqueness_scope": "audio",
     "source_overlap_ratio_max": 0,
     "similarity_threshold": null
   },
   "failure_policy": {
     "max_recut_rounds": 3,
+    "auto_recut_after_quality_gate": true,
     "allow_random_fallback": false,
     "official_output_requires_all_gates": true
   }

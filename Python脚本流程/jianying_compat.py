@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +21,17 @@ USER_DATA = Path(
         Path.home() / "AppData/Local/JianyingPro/User Data",
     )
 )
-DEFAULT_PROFILE_ROOT = Path(__file__).resolve().parent / "config/jianying_ui_profiles"
+_MODULE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)).resolve()
+_PACKAGED_PROFILE_ROOT = _MODULE_ROOT / "config/jianying_ui_profiles"
+_SOURCE_PROFILE_ROOT = Path(__file__).resolve().parent.parent / "config/jianying_ui_profiles"
+DEFAULT_PROFILE_ROOT = Path(
+    os.environ.get(
+        "LIVE_CLIP_JIANYING_UI_PROFILE_ROOT",
+        _PACKAGED_PROFILE_ROOT
+        if _PACKAGED_PROFILE_ROOT.is_dir()
+        else _SOURCE_PROFILE_ROOT,
+    )
+).resolve()
 DEFAULT_LEARNING_ROOT = Path(
     os.environ.get(
         "LIVE_CLIP_JIANYING_AGENT_DIR",
@@ -230,10 +241,18 @@ def export_shortcuts(user_data: Path = USER_DATA) -> list[str]:
         for key in keys:
             if isinstance(key, str) and key.strip() and key not in result:
                 result.append(key.strip())
-    for fallback in ("Ctrl+M", "Ctrl+E"):
-        if fallback not in result:
-            result.append(fallback)
-    return result
+    # In current Jianying builds Ctrl+M means "Share draft" rather than
+    # "Export video".  Keep the real video-export shortcut first even when
+    # an older keymap file reports Ctrl+M for exportVideo, then retain other
+    # configured candidates for version-specific layouts.
+    ordered_result = ["Ctrl+E"]
+    for shortcut in result:
+        normalized = shortcut.replace(" ", "").casefold()
+        if normalized == "ctrl+m":
+            continue
+        if shortcut not in ordered_result:
+            ordered_result.append(shortcut)
+    return ordered_result
 
 
 def draft_lock_files(draft: Path) -> list[Path]:

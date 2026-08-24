@@ -3,14 +3,14 @@
   "min_major": 8,
   "max_major": 8,
   "points": {
-    "home_latest_draft": [0.288, 0.509],
+    "home_latest_draft": [0.285, 0.45],
     "editor_export": [0.916, 0.013],
     "dialog_name": [0.50, 0.22],
     "dialog_path": [0.50, 0.31],
     "dialog_export": [0.83, 0.91]
   },
   "candidate_points": {
-    "home_latest_draft": [[0.288, 0.509], [0.18, 0.37], [0.285, 0.45]],
+    "home_latest_draft": [[0.285, 0.45], [0.288, 0.509], [0.18, 0.37]],
     "editor_export": [[0.916, 0.013], [0.916, 0.025], [0.93, 0.02], [0.945, 0.045]],
     "dialog_name": [[0.50, 0.22], [0.50, 0.25]],
     "dialog_path": [[0.50, 0.31], [0.50, 0.36]],

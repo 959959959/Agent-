@@ -2,8 +2,9 @@
 import json, sys, uuid, shutil, os
 from pathlib import Path
 
+from subtitle_geometry import subtitle_normalized_position
+
 dp = Path(sys.argv[1])
-y_offset = float(sys.argv[2]) if len(sys.argv) > 2 else -0.465
 
 # Load draft
 dc = dp / 'draft_content.json'
@@ -20,6 +21,8 @@ with open(dp / '字幕.txt', 'r', encoding='utf-8-sig') as f:
             subs.append((text, int(start), int(end)))
 
 print(f'加载 {len(subs)} 条字幕')
+if not subs:
+    raise SystemExit('字幕注入失败：字幕.txt 没有有效字幕，已阻止写入空字幕轨道')
 
 # Remove existing subtitle track and materials
 sub_track_idx = None
@@ -48,9 +51,9 @@ for key in ['texts', 'material_animations', 'text_templates']:
 text_materials = mats.get('texts', [])
 text_segments = []
 
-# Parse canvas height for Y positioning
-canvas_h = draft.get('canvas_config', {}).get('canvas_height', 1920)
-base_y = canvas_h * (0.5 + y_offset)
+# Jianying stores text transforms normalized by the canvas dimensions. The
+# shared helper converts the requested panel position x=0, y=-700 pixels.
+subtitle_transform = subtitle_normalized_position(draft)
 
 for text, start_ms, end_ms in subs:
     duration = end_ms - start_ms
@@ -63,7 +66,9 @@ for text, start_ms, end_ms in subs:
         'type': 'text',
         'content': text,
         'font': 'default',
-        'font_size': 48,
+        # Keep the configured subtitle size even if the later rich-text style
+        # pass has not yet materialized.
+        'font_size': 10.0,
         'font_path': 'C:/Windows/Fonts/msyh.ttc',
         'color': [1.0, 1.0, 1.0, 1.0],
         'bold': True,
@@ -77,7 +82,13 @@ for text, start_ms, end_ms in subs:
         'material_id': mat_id,
         'target_timerange': {'start': start_ms * 1000, 'duration': duration * 1000},
         'extra_material_refs': [],
-        'transform': {'x': 0.5, 'y': 0.85, 'scale_x': 1.0, 'scale_y': 1.0, 'rotation': 0.0}
+        'transform': dict(subtitle_transform),
+        # Jianying 8+ persists text transforms under clip.transform. Keep the
+        # legacy field as well so older draft versions remain compatible.
+        'clip': {
+            'flip': {'horizontal': False, 'vertical': False},
+            'transform': {'x': subtitle_transform['x'], 'y': subtitle_transform['y']},
+        },
     })
 
 # Create subtitle track

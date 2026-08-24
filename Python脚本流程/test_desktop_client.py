@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,20 +13,125 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+from live_clip_agent.contracts import load_model_profile, load_skill
+from live_clip_agent.feedback_store import FeedbackStore
 from desktop_client.runtime import JobRuntime
 from desktop_client.runtime_lock import RuntimeOwnershipError
 from desktop_client.server import ApplicationServer, DesktopApplication, RequestHandler, decode_log_bytes
 from desktop_client.store import ClientStore, now_iso
 
 
-ROOT = Path(__file__).resolve().parent
+FLOW_ROOT = Path(__file__).resolve().parent
+ROOT = FLOW_ROOT.parent
 SAMPLE = ROOT / ".codex_tmp/report_test/sample.mp4"
 SKILL = ROOT / "config/skills/fashion_live_v1.json"
 STYLE = ROOT / "config/style_packs/fashion_clean_red.json"
+HUMAN_FEEDBACK_STYLE = ROOT / "config/style_packs/fashion_human_feedback_replay.json"
 MANIFEST = ROOT / "config/manifests/local_v1.json"
 
 
 class DesktopClientTests(unittest.TestCase):
+    def test_stale_skill_retry_resolves_to_current_bundled_skill(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            data = Path(temporary)
+            stale_root = data / "old-client" / "skills" / "fashion-live-clip"
+            stale_root.mkdir(parents=True)
+            stale = stale_root / "skill.json"
+            payload = json.loads(
+                (ROOT / "skills/fashion-live-clip/skill.json").read_text(encoding="utf-8")
+            )
+            payload["version"] = "1.9.4"
+            stale.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            store = ClientStore(data / "client.sqlite3")
+            runtime = JobRuntime(ROOT, data, store)
+            try:
+                resolved = runtime.current_skill_path(stale)
+                self.assertEqual(
+                    resolved,
+                    (ROOT / "skills/fashion-live-clip/skill.json").resolve(),
+                )
+                self.assertEqual(load_skill(resolved)["version"], "1.9.9")
+            finally:
+                store.close()
+
+    def test_enqueue_snapshots_paired_experience_for_legacy_child_steps(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            data = Path(temporary)
+            store = ClientStore(data / "client.sqlite3")
+            runtime = JobRuntime(ROOT, data, store)
+            feedback = FeedbackStore(runtime.tasks_dir / "knowledge.db")
+            feedback.upsert_reference_sample(
+                "paired-success", "finished.mp4", skill_id="fashion_live_cn",
+                status="completed", data={
+                    "audio_profile": {
+                        "segment_count": 1,
+                        "phrase_examples": ["这件衣服两三万块钱"],
+                        "structure_counts": {"product_demo": 1},
+                        "content_kind_counts": {"product_demo": 1},
+                    },
+                },
+            )
+            try:
+                job = runtime.enqueue(SAMPLE, "windows", "prepare", SKILL, STYLE, MANIFEST)
+                snapshot = json.loads(Path(job["skill_snapshot_path"]).read_text(encoding="utf-8"))
+                self.assertIn("experience_policy", snapshot)
+                self.assertIn(
+                    "这件衣服两三万块钱",
+                    snapshot["experience_policy"]["asr"]["preferred_terms"],
+                )
+            finally:
+                store.close()
+
+    def test_frozen_runtime_prefers_user_model_profile_override_over_bundled_name(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            data = Path(temporary)
+            store = ClientStore(data / "client.sqlite3")
+            runtime = JobRuntime(ROOT, data, store)
+            override_root = data / "model_profiles"
+            override_root.mkdir(parents=True)
+            override = override_root / "deepseek_supervisor_qwen_media.json"
+            profile = json.loads(
+                (ROOT / "config/model_profiles/deepseek_supervisor_qwen_media.json").read_text(encoding="utf-8")
+            )
+            profile["steps"]["segment_classification"] = {
+                "provider": "dashscope", "model": "qwen-plus", "endpoint": "text"
+            }
+            override.write_text(json.dumps(profile, ensure_ascii=False), encoding="utf-8")
+            stale_bundled = ROOT / "config/model_profiles/deepseek_supervisor_qwen_media.json"
+            try:
+                with mock.patch.object(sys, "frozen", True, create=True):
+                    resolved = runtime._resolve_config(stale_bundled, "model_profiles")
+                self.assertEqual(resolved, override.resolve())
+            finally:
+                store.close()
+
+    def test_frozen_enqueue_snapshots_current_user_model_profile(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            data = Path(temporary)
+            store = ClientStore(data / "client.sqlite3")
+            runtime = JobRuntime(ROOT, data, store)
+            override_root = data / "model_profiles"
+            override_root.mkdir(parents=True)
+            override = override_root / "deepseek_supervisor_qwen_media.json"
+            profile = json.loads(
+                (ROOT / "config/model_profiles/deepseek_supervisor_qwen_media.json").read_text(encoding="utf-8")
+            )
+            profile["steps"]["segment_classification"] = {
+                "provider": "dashscope", "model": "qwen-plus", "endpoint": "text"
+            }
+            override.write_text(json.dumps(profile, ensure_ascii=False), encoding="utf-8")
+            try:
+                with mock.patch.object(sys, "frozen", True, create=True):
+                    job = runtime.enqueue(
+                        SAMPLE, "windows", "prepare", SKILL, STYLE, MANIFEST,
+                        ROOT / "config/model_profiles/deepseek_supervisor_qwen_media.json",
+                    )
+                snapshot = load_model_profile(job["model_profile_path"])
+                self.assertEqual(snapshot["steps"]["segment_classification"]["model"], "qwen-plus")
+                self.assertEqual(snapshot["steps"]["segment_classification"]["endpoint"], "text")
+            finally:
+                store.close()
+
     def test_mixed_utf8_and_gb18030_log_is_readable(self):
         content = (
             "[2026-07-23] start LiveClipAgent\n".encode("utf-8")
@@ -39,14 +145,14 @@ class DesktopClientTests(unittest.TestCase):
 
     def test_combined_entrypoint_exposes_desktop_and_agent_modes(self):
         desktop = subprocess.run(
-            [sys.executable, str(ROOT / "run_desktop_client.py"), "--help"],
+            [sys.executable, str(FLOW_ROOT / "run_desktop_client.py"), "--help"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=10,
         )
         agent = subprocess.run(
-            [sys.executable, str(ROOT / "run_desktop_client.py"), "--agent", "--help"],
+            [sys.executable, str(FLOW_ROOT / "run_desktop_client.py"), "--agent", "--help"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -59,7 +165,7 @@ class DesktopClientTests(unittest.TestCase):
 
     def test_combined_entrypoint_bundles_dialog_helper(self):
         result = subprocess.run(
-            [sys.executable, str(ROOT / "run_desktop_client.py"), "--dialog-helper", "--help"],
+            [sys.executable, str(FLOW_ROOT / "run_desktop_client.py"), "--dialog-helper", "--help"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -100,7 +206,7 @@ class DesktopClientTests(unittest.TestCase):
                 self.assertIn("队列暂停中", app_js)
                 self.assertIn("处理中 · 完成后暂停", app_js)
                 self.assertIn("refresh({hydrateForms:false})", app_js)
-                self.assertIn("另存为自定义 Profile", app_js)
+                self.assertIn("保存内置 Profile 修改", app_js)
                 self.assertIn("hydrateProfileIdentity", app_js)
                 self.assertIn("video_paths:state.agentVideos", app_js)
                 self.assertIn("/api/queue/clear-recent", app_js)
@@ -256,6 +362,96 @@ class DesktopClientTests(unittest.TestCase):
             finally:
                 self._stop_server(app, server, thread)
 
+    def test_custom_model_profile_default_persists_and_delete_syncs_backend(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            data_dir = Path(temporary)
+            source = json.loads((ROOT / "config/model_profiles/qwen_default.json").read_text(encoding="utf-8"))
+            source["profile_id"] = "persistent_custom"
+            source["name"] = "持久化测试 Profile"
+            app = DesktopApplication(data_dir)
+            try:
+                saved = app.save_model_profile({"profile": source})
+                app.set_default_model_profile(saved["path"])
+                self.assertEqual(app.bootstrap()["settings"]["default_model_profile"], saved["path"])
+            finally:
+                app.close()
+
+            app = DesktopApplication(data_dir)
+            try:
+                bootstrap = app.bootstrap()
+                self.assertEqual(bootstrap["settings"]["default_model_profile"], saved["path"])
+                self.assertTrue(any(item["id"] == "persistent_custom" for item in bootstrap["model_profiles"]))
+                result = app.delete_model_profile({"path": saved["path"]})
+                self.assertFalse(Path(saved["path"]).exists())
+                self.assertNotEqual(result["settings"]["default_model_profile"], saved["path"])
+                self.assertEqual(
+                    Path(result["settings"]["default_model_profile"]).resolve(),
+                    (ROOT / "config/model_profiles/qwen_default.json").resolve(),
+                )
+                with app.store._lock:
+                    count = app.store._connection.execute(
+                        "SELECT COUNT(*) FROM model_profiles WHERE id = ?", ("persistent_custom",)
+                    ).fetchone()[0]
+                self.assertEqual(count, 0)
+            finally:
+                app.close()
+
+    def test_builtin_model_profile_cannot_be_deleted_or_used_as_external_default(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app = DesktopApplication(Path(temporary))
+            try:
+                builtin = next(item for item in app.bootstrap()["model_profiles"] if item["builtin"])
+                with self.assertRaisesRegex(ValueError, "内置模型 Profile 不能删除"):
+                    app.delete_model_profile({"path": builtin["path"]})
+                with self.assertRaisesRegex(ValueError, "不属于当前客户端"):
+                    app.set_default_model_profile(str(Path(temporary) / "external.json"))
+            finally:
+                app.close()
+
+    def test_builtin_model_profile_can_be_edited_in_place_and_synced_to_store(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            test_root = Path(temporary) / "project"
+            shutil.copytree(ROOT / "config", test_root / "config")
+            with mock.patch("desktop_client.server.ROOT", test_root):
+                app = DesktopApplication(Path(temporary) / "data")
+                try:
+                    builtin = next(
+                        item for item in app.bootstrap()["model_profiles"]
+                        if item["id"] == "qwen_default" and item["builtin"]
+                    )
+                    source_path = Path(builtin["path"])
+                    profile = json.loads(source_path.read_text(encoding="utf-8"))
+                    profile["supervisor"]["model"] = "qwen-plus-direct-edit"
+
+                    saved = app.save_model_profile({"profile": profile, "path": builtin["path"]})
+                    self.assertTrue(saved["editable"])
+                    self.assertTrue(saved["builtin"])
+                    self.assertFalse(saved["deletable"])
+                    self.assertEqual(Path(saved["path"]).resolve(), source_path.resolve())
+                    persisted = json.loads(source_path.read_text(encoding="utf-8"))
+                    self.assertEqual(persisted["supervisor"]["model"], "qwen-plus-direct-edit")
+                    with app.store._lock:
+                        row = app.store._connection.execute(
+                            "SELECT profile_json FROM model_profiles WHERE id = ?", ("qwen_default",)
+                        ).fetchone()
+                    self.assertEqual(
+                        json.loads(row["profile_json"])["supervisor"]["model"],
+                        "qwen-plus-direct-edit",
+                    )
+                    app.set_default_model_profile(saved["path"])
+                    self.assertEqual(app.bootstrap()["settings"]["default_model_profile"], saved["path"])
+                finally:
+                    app.close()
+
+    def test_model_profile_panel_exposes_default_and_delete_actions(self):
+        script = (FLOW_ROOT / "desktop_client/web/app.js").read_text(encoding="utf-8")
+        self.assertIn("profile-save-default-btn", script)
+        self.assertIn("profile-default-btn", script)
+        self.assertIn("profile-delete-btn", script)
+        self.assertIn("/api/model-profiles/delete", script)
+        self.assertIn("保存内置 Profile 修改", script)
+        self.assertNotIn("const root=`${profile.id}_custom`", script)
+
     def test_agent_prepare_session_locks_skill_and_model_profile(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
             app, server, thread, base = self._start_server(Path(temporary))
@@ -320,6 +516,37 @@ class DesktopClientTests(unittest.TestCase):
             finally:
                 self._stop_server(app, server, thread)
 
+    def test_human_feedback_style_uses_verified_skill_only_execution_path(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app, server, thread, base = self._start_server(Path(temporary))
+            try:
+                bootstrap = json.loads(urllib.request.urlopen(base + "/api/bootstrap").read())
+                payload = json.dumps({
+                    "message": "按每个素材选择的 Skill 执行",
+                    "video_path": str(SAMPLE),
+                    "skill_path": bootstrap["settings"]["default_skill"],
+                    "model_profile_path": bootstrap["settings"]["default_model_profile"],
+                    "style_path": str(HUMAN_FEEDBACK_STYLE),
+                    "manifest_path": bootstrap["settings"]["default_manifest"],
+                    "platform": "windows",
+                    "mode": "prepare",
+                }).encode("utf-8")
+                request = urllib.request.Request(
+                    base + "/api/agent/submit", data=payload,
+                    headers={"Content-Type": "application/json", "X-Live-Clip-Token": bootstrap["token"]},
+                    method="POST",
+                )
+                session = json.loads(urllib.request.urlopen(request).read())["session"]
+                job = app.store.get_job(session["job_id"])
+                plan = session["messages"][1]["metadata"]["plan"]
+
+                self.assertEqual(job["skill_id"], "fashion_live_human_feedback_replay")
+                self.assertIsNone(job["edit_spec_path"])
+                self.assertNotIn("--edit-spec", job["command"])
+                self.assertIsNone(plan["edit_spec"])
+            finally:
+                self._stop_server(app, server, thread)
+
     def test_runtime_cleanup_clears_terminal_pid_without_deleting_job(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
             app = DesktopApplication(Path(temporary))
@@ -335,6 +562,90 @@ class DesktopClientTests(unittest.TestCase):
                 self.assertIsNone(cleaned["pid"])
             finally:
                 app.store.close()
+
+    def test_retry_refreshes_old_workflow_and_preserves_human_review_inputs(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app = DesktopApplication(Path(temporary))
+            try:
+                app.runtime.pause_queue()
+                review_spec = {
+                    "schema_version": 1,
+                    "human_review_constraints": {
+                        "requested_start_ms": 15160,
+                        "requested_end_ms": 17640,
+                    },
+                }
+                hotwords = {"corrections": {"夏天是这雅麻": "赛天丝这亚麻"}}
+                original = app.runtime.enqueue(
+                    SAMPLE, "windows", "prepare",
+                    Path(app.store.get_setting("default_skill")),
+                    HUMAN_FEEDBACK_STYLE,
+                    Path(app.store.get_setting("default_manifest")),
+                    Path(app.store.get_setting("default_model_profile")),
+                    edit_spec=review_spec,
+                    hotwords=hotwords,
+                )
+                old_skill_path = Path(original["skill_path"])
+                old_skill = json.loads(old_skill_path.read_text(encoding="utf-8"))
+                old_skill["selection"]["product_demo_only"] = False
+                old_skill["selection"]["allowed_category_ids"] = []
+                old_skill["selection"]["min_display_fragment_ms"] = 1000
+                old_skill["subtitle_rules"]["max_chars_per_line"] = 15
+                old_skill["packaging_rules"]["flash_black_duration_ms"] = 200
+                old_skill["packaging_rules"]["max_transitions"] = 7
+                old_skill["duration"]["target_seconds"] = 21.7
+                old_skill["ranking"]["weights"]["hook"] = 0.333
+                old_skill_path.write_text(
+                    json.dumps(old_skill, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+
+                retried = app.runtime.retry(original["id"])
+                retried_skill = json.loads(Path(retried["skill_path"]).read_text(encoding="utf-8"))
+                retried_spec = json.loads(Path(retried["edit_spec_path"]).read_text(encoding="utf-8"))
+                retried_hotwords = json.loads(Path(retried["hotwords_path"]).read_text(encoding="utf-8"))
+
+                self.assertFalse(retried_skill["selection"]["product_demo_only"])
+                self.assertTrue(retried_skill["selection"]["enforce_clothing_display_only"])
+                self.assertEqual(retried_skill["selection"]["allowed_category_ids"], [])
+                self.assertEqual(retried_skill["selection"]["min_display_fragment_ms"], 4000)
+                self.assertEqual(retried_skill["selection"]["active_multi_target_ms"], 8000)
+                self.assertEqual(retried_skill["selection"]["active_multi_min_ms"], 6000)
+                self.assertEqual(retried_skill["selection"]["active_multi_max_ms"], 12000)
+                self.assertTrue(retried_skill["selection"]["require_model_visual_matching"])
+                self.assertEqual(retried_skill["subtitle_rules"]["max_chars_per_line"], 12)
+                self.assertEqual(retried_skill["packaging_rules"]["flash_black_duration_ms"], 500)
+                self.assertEqual(retried_skill["packaging_rules"]["max_transitions"], 2)
+                self.assertEqual(retried_skill["duration"]["target_seconds"], 21.7)
+                self.assertEqual(retried_skill["ranking"]["weights"]["hook"], 0.333)
+                self.assertEqual(retried_spec, review_spec)
+                self.assertEqual(retried_hotwords, hotwords)
+                self.assertIn("--edit-spec", retried["command"])
+                self.assertIn("--hotwords-json", retried["command"])
+            finally:
+                app.close()
+
+    def test_candidate_failure_takes_priority_over_asr_coverage_warning(self):
+        from desktop_client.agent import classify_failure
+
+        details = {
+            "reason": "步骤 04 返回退出码 1",
+            "log_tail": (
+                "ASR 覆盖率不足 (41.3% < 70%)，已保留结果\n"
+                "Skill 选片失败：未生成满足最短时长与语义连续性的候选片段"
+            ),
+        }
+        self.assertEqual(classify_failure(1, details), "skill_material_mismatch")
+
+    def test_audio_boundary_failure_enters_recovery_class(self):
+        from desktop_client.agent import classify_failure
+
+        self.assertEqual(
+            classify_failure(
+                1,
+                {"reason": "最终音频切口复听未达成一致；未通过区间：30260-44730ms"},
+            ),
+            "audio_boundary_failed",
+        )
 
     def test_runtime_cleanup_terminates_tracked_process_for_terminal_job(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
@@ -458,6 +769,65 @@ class DesktopClientTests(unittest.TestCase):
             finally:
                 app.close()
 
+    def test_deepseek_provider_is_available_with_safe_defaults(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app = DesktopApplication(Path(temporary))
+            try:
+                provider = next(item for item in app.providers() if item["id"] == "deepseek")
+                self.assertEqual(provider["name"], "DeepSeek")
+                self.assertEqual(provider["base_url"], "https://api.deepseek.com")
+                self.assertEqual(provider["default_model"], "deepseek-v4-flash")
+                self.assertIsInstance(provider["credential_configured"], bool)
+
+                client = app.provider_client({"provider": "deepseek", "api_key": "sk-test"})
+                self.assertEqual(client.base_url, "https://api.deepseek.com")
+                self.assertEqual(client.api_key, "sk-test")
+            finally:
+                app.close()
+
+    def test_provider_model_and_default_provider_persist_across_restart(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            data_dir = Path(temporary)
+            app = DesktopApplication(data_dir)
+            try:
+                app.configure_provider({
+                    "provider": "deepseek", "model_id": "custom-deepseek-model", "api_key": "",
+                })
+            finally:
+                app.close()
+
+            app = DesktopApplication(data_dir)
+            try:
+                provider = next(item for item in app.providers() if item["id"] == "deepseek")
+                self.assertEqual(provider["default_model"], "custom-deepseek-model")
+                self.assertEqual(app.bootstrap()["settings"]["default_provider"], "deepseek")
+            finally:
+                app.close()
+
+    def test_stale_bundle_default_profile_is_restored_from_persisted_record(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            data_dir = Path(temporary)
+            profile = json.loads(
+                (ROOT / "config/model_profiles/qwen_default.json").read_text(encoding="utf-8")
+            )
+            app = DesktopApplication(data_dir)
+            try:
+                app.store.save_model_profile_record(profile["profile_id"], profile, "saved-from-old-bundle")
+                app.store.set_setting(
+                    "default_model_profile",
+                    str(Path(temporary) / "old-bundle" / "config" / "model_profiles" / "qwen_default.json"),
+                )
+            finally:
+                app.close()
+
+            app = DesktopApplication(data_dir)
+            try:
+                default_path = Path(app.bootstrap()["settings"]["default_model_profile"])
+                self.assertEqual(default_path.parent, (data_dir / "model_profiles").resolve())
+                self.assertEqual(load_model_profile(default_path)["profile_id"], "qwen_default")
+            finally:
+                app.close()
+
     def test_global_agent_applies_persisted_compatible_base_url_to_model_router(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
             app = DesktopApplication(Path(temporary))
@@ -573,6 +943,94 @@ class DesktopClientTests(unittest.TestCase):
             "export_open_timeout",
         )
 
+    def test_export_open_timeout_uses_structured_recover_verify_escalate_plan(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app = DesktopApplication(Path(temporary))
+            try:
+                app.runtime.pause_queue()
+                app.store.set_setting("global_agent_intervention", "planning")
+                bootstrap = app.bootstrap()
+                job = app.runtime.enqueue(
+                    SAMPLE, "windows", "prepare",
+                    Path(bootstrap["settings"]["default_skill"]),
+                    Path(bootstrap["settings"]["default_style"]),
+                    Path(bootstrap["settings"]["default_manifest"]),
+                    Path(bootstrap["settings"]["default_model_profile"]),
+                )
+                app.store.update_job(
+                    job["id"], status="failed", exit_code=1, current_step=13,
+                    last_completed_step=12, next_action="open_export_dialog",
+                    error="export_open_timeout: 剪映首页未完成草稿打开",
+                    task_path=str(Path(temporary) / "tasks" / job["id"]),
+                )
+                current = app.store.get_job(job["id"])
+                decision = app.agent.review_job_result(
+                    current,
+                    {
+                        "reason": "export_open_timeout: 剪映首页未完成草稿打开",
+                        "checkpoint": {"current_step": 13, "last_completed_step": 12},
+                    },
+                    1,
+                    "failed",
+                )
+                self.assertEqual(decision["failure_code"], "export_open_timeout")
+                self.assertEqual(decision["action"], "recover_editor")
+                self.assertEqual(decision["recovery_phase"], "recover")
+                self.assertEqual(
+                    decision["recovery_plan"]["verify"], "editor_identity_and_export"
+                )
+                self.assertEqual(app.store.get_job(job["id"])["status"], "queued")
+                plan_path = Path(app.store.get_job(job["id"])["task_path"]) / "work" / "recovery_plan.json"
+                self.assertTrue(plan_path.is_file())
+                events = app.store._connection.execute(
+                    "SELECT event_type FROM task_events WHERE job_id = ?", (job["id"],)
+                ).fetchall()
+                self.assertTrue(
+                    any(event["event_type"] == "agent_recovery_started" for event in events)
+                )
+            finally:
+                app.close()
+    def test_agent_pauses_export_interaction_failure_without_checkpoint_retry(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app = DesktopApplication(Path(temporary))
+            try:
+                app.store.set_setting("global_agent_intervention", "planning")
+                bootstrap = app.bootstrap()
+                job = app.runtime.enqueue(
+                    SAMPLE, "windows", "prepare",
+                    Path(bootstrap["settings"]["default_skill"]),
+                    Path(bootstrap["settings"]["default_style"]),
+                    Path(bootstrap["settings"]["default_manifest"]),
+                    Path(bootstrap["settings"]["default_model_profile"]),
+                )
+                app.store.update_job(
+                    job["id"], status="failed", exit_code=1, current_step=13,
+                    last_completed_step=12, next_action="open_export_dialog",
+                    error="主控 Agent 剪映导出失败，最后退出码 4",
+                )
+                current = app.store.get_job(job["id"])
+                decision = app.agent.review_job_result(
+                    current,
+                    {
+                        "reason": "主控 Agent 剪映导出失败，最后退出码 4",
+                        "checkpoint": {"current_step": 13, "last_completed_step": 12},
+                    },
+                    1,
+                    "failed",
+                )
+                self.assertEqual(decision["failure_code"], "export_media_failed")
+                self.assertEqual(decision["action"], "pause_task")
+                self.assertEqual(app.store.get_job(job["id"])["status"], "failed")
+                events = app.store._connection.execute(
+                    "SELECT event_type FROM task_events WHERE job_id = ?", (job["id"],)
+                ).fetchall()
+                self.assertFalse(
+                    any(event["event_type"] == "agent_checkpoint_retry_queued" for event in events)
+                )
+                self.assertTrue(app.runtime.queue_status()["enabled"])
+            finally:
+                app.close()
+
     def test_process_start_resource_failure_is_added_to_agent_experience(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
             app = DesktopApplication(Path(temporary))
@@ -686,6 +1144,50 @@ class DesktopClientTests(unittest.TestCase):
                 self.assertEqual(retried["status"], "queued")
                 self.assertEqual(retried["current_step"], 4)
                 self.assertEqual(len(app.store.list_jobs()), 1)
+            finally:
+                app.close()
+
+    def test_desktop_agent_does_not_nest_retry_after_child_suppression(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app = DesktopApplication(Path(temporary))
+            try:
+                app.runtime.pause_queue()
+                app.store.set_setting("global_agent_intervention", "planning")
+                bootstrap = app.bootstrap()
+                job = app.runtime.enqueue(
+                    SAMPLE, "windows", "prepare", Path(bootstrap["settings"]["default_skill"]),
+                    Path(bootstrap["settings"]["default_style"]),
+                    Path(bootstrap["settings"]["default_manifest"]),
+                    Path(bootstrap["settings"]["default_model_profile"]),
+                )
+                app.store.update_job(
+                    job["id"], status="failed", exit_code=1, current_step=3,
+                    last_completed_step=2, next_action="agent_decide_step_3",
+                    error="步骤3重复产生相同错误",
+                )
+                current = app.store.get_job(job["id"])
+                decision = app.agent.review_job_result(
+                    current,
+                    {
+                        "reason": "步骤3重复产生相同错误",
+                        "checkpoint": {"current_step": 3, "last_completed_step": 2},
+                        "agent_decisions": [{"decision": {
+                            "action": "pause_task",
+                            "failure_signature": "same-signature",
+                            "retry_suppressed": True,
+                        }}],
+                    },
+                    1,
+                    "failed",
+                )
+                self.assertEqual(decision["action"], "pause_task")
+                self.assertEqual(app.store.get_job(job["id"])["status"], "failed")
+                events = app.store._connection.execute(
+                    "SELECT event_type FROM task_events WHERE job_id = ?", (job["id"],)
+                ).fetchall()
+                self.assertFalse(
+                    any(event["event_type"] == "agent_checkpoint_retry_queued" for event in events)
+                )
             finally:
                 app.close()
 
@@ -949,12 +1451,54 @@ class DesktopClientTests(unittest.TestCase):
                 )
                 app.store.update_job(job["id"], status="failed", current_step=13)
                 before = len(app.store.list_jobs())
-                recovered = app.runtime.retry_from_checkpoint(job["id"])
+                with mock.patch("desktop_client.runtime.sys.frozen", True, create=True), mock.patch(
+                    "desktop_client.runtime.sys.executable", "new-runtime.exe"
+                ):
+                    recovered = app.runtime.retry_from_checkpoint(job["id"])
                 self.assertEqual(recovered["id"], job["id"])
                 self.assertEqual(recovered["status"], "queued")
                 self.assertEqual(len(app.store.list_jobs()), before)
+                self.assertEqual(recovered["command"][0], "new-runtime.exe")
+                events = app.store._connection.execute(
+                    "SELECT event_type FROM task_events WHERE job_id = ?", (job["id"],)
+                ).fetchall()
+                self.assertTrue(
+                    any(event["event_type"] == "agent_checkpoint_command_refreshed" for event in events)
+                )
             finally:
                 server.server_close()
+                app.close()
+
+    def test_review_resume_refreshes_stale_frozen_executable(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app = DesktopApplication(Path(temporary))
+            try:
+                app.runtime.pause_queue()
+                bootstrap = app.bootstrap()
+                job = app.runtime.enqueue(
+                    SAMPLE, "windows", "prepare",
+                    Path(bootstrap["settings"]["default_skill"]),
+                    Path(bootstrap["settings"]["default_style"]),
+                    Path(bootstrap["settings"]["default_manifest"]),
+                    Path(bootstrap["settings"]["default_model_profile"]),
+                )
+                with mock.patch("desktop_client.runtime.sys.frozen", True, create=True), mock.patch(
+                    "desktop_client.runtime.sys.executable", "fixed4-runtime.exe"
+                ):
+                    app.runtime._refresh_frozen_job_command(
+                        job["id"], app.store.get_job(job["id"]),
+                        "whole_plan_reselection_command_refreshed",
+                    )
+                refreshed = app.store.get_job(job["id"])
+                self.assertEqual("fixed4-runtime.exe", refreshed["command"][0])
+                events = app.store._connection.execute(
+                    "SELECT event_type FROM task_events WHERE job_id = ?", (job["id"],)
+                ).fetchall()
+                self.assertTrue(any(
+                    event["event_type"] == "whole_plan_reselection_command_refreshed"
+                    for event in events
+                ))
+            finally:
                 app.close()
 
     def test_worker_survives_process_start_failure_and_marks_job_interrupted(self):
@@ -1022,6 +1566,27 @@ class DesktopClientTests(unittest.TestCase):
                 self.assertEqual(
                     popen.call_args.kwargs["env"]["OPENAI_COMPATIBLE_BASE_URL"],
                     "https://api.example.test/v1",
+                )
+            finally:
+                store.close()
+
+    def test_process_start_injects_saved_deepseek_base_url(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            data = Path(temporary)
+            store = ClientStore(data / "client.sqlite3")
+            store.save_provider("deepseek", {
+                "base_url": "https://deepseek-gateway.example/v1/",
+                "credential_ref": "credential-ref",
+            })
+            runtime = JobRuntime(ROOT, data, store)
+            process = mock.Mock()
+            try:
+                with mock.patch("desktop_client.runtime.subprocess.Popen", return_value=process) as popen:
+                    result = runtime._start_process({"command": [sys.executable, "-V"]}, mock.Mock())
+                self.assertIs(result, process)
+                self.assertEqual(
+                    popen.call_args.kwargs["env"]["DEEPSEEK_BASE_URL"],
+                    "https://deepseek-gateway.example/v1",
                 )
             finally:
                 store.close()

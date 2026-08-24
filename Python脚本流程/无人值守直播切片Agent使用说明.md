@@ -22,7 +22,7 @@ scripts/macos/start_client.command
 也可以直接运行：
 
 ```powershell
-python run_desktop_client.py
+.venv\Scripts\python.exe Python脚本流程\run_desktop_client.py
 ```
 
 客户端提供任务队列、单任务新增/取消/重试、监控目录、质量报告、运行日志、环境预检和默认 Skill/样式设置。任务和设置保存在本机 SQLite；客户端重启后会恢复未完成队列。
@@ -56,7 +56,7 @@ INSTALL_PYINSTALLER=1 scripts/macos/build_client.sh
 
 Windows 正式生产需要：
 
-- Python 3.11（源码启动时）、FFmpeg/FFprobe、需求文件中的模型依赖；
+- Python 3.13 项目虚拟环境（源码启动时）、FFmpeg/FFprobe、需求文件中的模型依赖；
 - `DASHSCOPE_API_KEY`；
 - `JIANYING_EXE` 和 `JIANYING_DRAFT_ROOT`；
 - 已在当前剪映版本验证的 `草稿` 模板及已授权素材。

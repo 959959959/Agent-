@@ -1,0 +1,315 @@
+{
+  "schema_version": 1,
+  "style_pack_id": "fashion_human_feedback_replay",
+  "name": "人工反馈复刻",
+  "version": "1.1.9",
+  "description": "复刻《人工操作Python脚本.md》的选片、排序和包装反馈；全程自动执行且中途不打开剪映。",
+  "colors": {
+    "primary": "#FFFFFF",
+    "accent": "#FFDE00",
+    "text": "#FFFFFF"
+  },
+  "fonts": {
+    "title": "HelloFont ID JiangHuTi",
+    "subtitle": "HelloFont ID JiangHuTi"
+  },
+  "packaging": [
+    {"semantic_role": "hook_title"},
+    {"semantic_role": "product_detail"},
+    {"semantic_role": "quote_emphasis"}
+  ],
+  "audio": {
+    "bgm_profile": "lazy_fashion",
+    "target_db": -15
+  },
+  "workflow": {
+    "version": "1.1.9",
+    "auto_compile_edit_spec": false,
+    "snapshot_upgrade_overrides": {
+      "allow_missing_required_when_source_absent": false,
+      "duration": {
+        "min_seconds": 8,
+        "max_seconds": 86400,
+        "target_range_seconds": {"min": 8, "max": 86400}
+      },
+      "content_policy": {
+        "logic_complete_over_duration": true
+      },
+      "selection": {
+        "min_segment_ms": 1000,
+        "allow_missing_required_when_source_absent": false,
+        "required_complete_category_ids": ["product_demo", "price_cta"],
+        "required_complete_category_min_ms": {
+          "product_demo": 2500,
+          "price_cta": 1800
+        },
+        "min_display_fragment_ms": 4000,
+        "active_multi_target_ms": 8000,
+        "active_multi_min_ms": 6000,
+        "active_multi_max_ms": 12000,
+        "prefer_long_same_product_visual_holds": true,
+        "require_model_visual_matching": true,
+        "product_demo_only": false,
+        "enforce_clothing_display_only": true,
+        "keep_product_explanation_audio": true,
+        "allowed_category_ids": []
+      },
+      "subtitle_rules": {
+        "max_chars_per_line": 12
+      },
+      "packaging_rules": {
+        "transition_style": "flash_black",
+        "flash_black_duration_ms": 500,
+        "max_transitions": 2,
+        "flash_black_on_every_source_change": false,
+        "flash_black_only_on_product_switch": true
+      }
+    },
+    "skill_overrides": {
+      "skill_id": "fashion_live_human_feedback_replay",
+      "name": "服装直播·人工反馈复刻",
+      "version": "1.0.8",
+      "allow_missing_required_when_source_absent": false,
+      "output": {
+        "max_clips_per_live": 20,
+        "min_content_score": 0.0
+      },
+      "duration": {
+        "min_seconds": 8,
+        "target_seconds": 12,
+        "max_seconds": 86400,
+        "target_range_seconds": {"min": 8, "max": 86400},
+        "review_below_seconds": 8,
+        "allow_short_when_required_content_complete": false,
+        "short_min_seconds": 8
+      },
+      "hook": {
+        "deadline_seconds": 4,
+        "allowed_categories": ["爆点", "痛点"]
+      },
+      "selection": {
+        "min_segment_ms": 1000,
+        "allow_missing_required_when_source_absent": false,
+        "required_complete_category_ids": ["product_demo", "price_cta"],
+        "required_complete_category_min_ms": {
+          "product_demo": 2500,
+          "price_cta": 1800
+        },
+        "audio_boundary_review": {
+          "require_final_waveform_consensus": true,
+          "post_waveform_repair_max_trials": 12
+        },
+        "min_display_fragment_ms": 4000,
+        "active_multi_target_ms": 8000,
+        "active_multi_min_ms": 6000,
+        "active_multi_max_ms": 12000,
+        "prefer_long_same_product_visual_holds": true,
+        "require_model_visual_matching": true,
+        "dedupe_source_overlap_ratio": 0,
+        "candidate_max_gap_ms": 1000,
+        "max_merge_silence_ms": 1000,
+        "hard_boundary_on_discard": true,
+        "merge_only_adjacent_selected": true,
+        "merge_only_same_category": true,
+        "order_within_category": "source_time",
+        "allow_non_contiguous_segments": true,
+        "require_end_anchor": false,
+        "preserve_continuous_product_flow": false,
+        "product_demo_only": false,
+        "enforce_clothing_display_only": true,
+        "keep_product_explanation_audio": true,
+        "recover_garment_specifications": true,
+        "recover_supply_chain_claims": true,
+        "recover_allowed_price_cta": true,
+        "recover_independent_value_statements": false,
+        "allow_independent_quote_after_cta": true,
+        "preserve_continuous_product_flow": false,
+        "allowed_category_ids": [],
+        "allow_source_reuse": true,
+        "stretch_last_unique_fragment": true,
+        "discard_keywords": [
+          "感谢大家第一次来到我直播间",
+          "大家可以看一下可以吗",
+          "其实一件好不好",
+          "你们真的好那个傻的",
+          "知道吧"
+        ],
+        "price_policy": {
+          "drop_if_above_cny": 300,
+          "drop_approximate_at_threshold": true
+        }
+      },
+      "asr_rules": {
+        "semantic_segment": true,
+        "semantic_strict": true,
+        "break_before_phrases": [
+          "我给你们",
+          "吗可以",
+          "好不好你看下面",
+          "这样子一整套"
+        ],
+        "break_after_phrases": ["面料细节"],
+        "protected_phrases": [
+          "我给你们看一下这一件",
+          "还一个等于发一拍四件就这么简单"
+        ],
+        "max_sentence_chars": 24,
+        "min_sentence_chars": 4,
+        "sentence_gap_ms": 500
+      },
+      "calibration": {
+        "category_start_phrases": {
+          "hook": ["我给你们"],
+          "product_demo": ["这样子一整"]
+        },
+        "keep_product_phrases": [
+          "你看下面是这样的",
+          "大家一定要看清楚",
+          "我给你看一下",
+          "我们里面全部",
+          "来搞一下",
+          "看到没",
+          "这样子看到",
+          "真吊带",
+          "这里面还是"
+        ]
+      },
+      "ranking": {
+        "weights": {
+          "hook": 0.24,
+          "product": 0.18,
+          "visual": 0.12,
+          "price": 0.02,
+          "emotion": 0.12,
+          "information_density": 0.12,
+          "semantic_complete": 0.1,
+          "av_consistency": 0.05,
+          "case_similarity": 0.05
+        }
+      },
+      "categories": [
+        {
+          "id": "hook",
+          "label": "爆点",
+          "order": 10,
+          "purpose": "以库存、稀缺、明确利益点开场",
+          "description": "库存紧张、稀缺、原版或明确利益点；案例中的13件库存属于爆点",
+          "keywords": ["库存", "只有", "仅剩", "最后", "稀缺", "原版", "正品", "13件", "中检仓", "仓库", "发货", "货源", "供应链", "产地"],
+          "required": false,
+          "max_count": 1
+        },
+        {
+          "id": "pain",
+          "label": "痛点",
+          "order": 20,
+          "purpose": "原版、假货和正版差异",
+          "description": "价格落差、假货横行、停产或正版稀缺形成的购买痛点",
+          "keywords": ["原版", "假货", "正版", "不让产", "清货", "1300", "差距"],
+          "required": false,
+          "max_count": 1
+        },
+        {
+          "id": "product_demo",
+          "label": "展示衣服",
+          "order": 30,
+          "purpose": "面料、内里、吊牌和衣服细节展示",
+          "description": "面料、版型、内里、吊牌、做工、细节、穿着效果和搭配建议",
+          "keywords": ["面料", "版型", "材质", "细节", "做工", "里面", "吊牌", "下面", "看清楚", "展示", "搭配", "上身", "衣长", "胸围", "腰围", "肩宽", "袖长", "尺码", "尺寸"],
+          "required": false,
+          "max_count": 8
+        },
+        {
+          "id": "quote",
+          "label": "金句",
+          "order": 40,
+          "purpose": "独立成立的态度或成交表达",
+          "description": "能独立理解的态度、价值或成交表达；案例保留拍与不拍无所谓、一拍四件就这么简单",
+          "keywords": ["无所谓", "就这么简单", "一拍四件", "拍与不拍", "值得", "选择", "品质"],
+          "required": false,
+          "max_count": 2
+        },
+        {
+          "id": "price_cta",
+          "label": "价格",
+          "order": 50,
+          "purpose": "不超过300元且有原始证据的价格或行动指令",
+          "description": "价格、上车或上链接指令；超过300元的价格片段按人工反馈删除",
+          "keywords": ["元", "块钱", "价格", "上车", "上链接", "到手", "一号链接"],
+          "required": false,
+          "max_count": 1
+        }
+      ],
+      "subtitle_rules": {
+        "max_chars_per_line": 12,
+        "verify_product_names": true,
+        "verify_prices_and_numbers": true
+      },
+      "packaging_rules": {
+        "allowed_style_pack_ids": ["fashion_human_feedback_replay"],
+        "max_consecutive_same_pack": 1,
+        "max_transitions": 2,
+        "max_flower_texts": 0,
+        "max_sound_effects": 3,
+        "flower_text_enabled": false,
+        "sound_effects_enabled": true,
+        "remove_opening_flower_text": true,
+        "transition_style": "flash_black",
+        "transition_fallback": "flash_black",
+        "flash_black_duration_ms": 500,
+        "flash_black_on_every_source_change": false,
+        "flash_black_only_on_product_switch": true,
+        "mirror_on_source_change": true,
+        "default_bgm_name": "优雅慵懒的爵士酒馆音乐 黑桃玛歌",
+        "reference_bgm_name": "慵懒穿搭分享",
+        "watermark_enabled": false,
+        "open_editor_between_steps": false
+      },
+      "automation_rules": {
+        "required_tools": [
+          "import_video",
+          "separate_audio",
+          "align_asr",
+          "select_and_sort",
+          "fade",
+          "visual_match",
+          "subtitles",
+          "transitions",
+          "bgm",
+          "flower_text_sfx",
+          "font_style"
+        ],
+        "disabled_tools": ["watermark"],
+        "tool_order": [
+          "import_video",
+          "separate_audio",
+          "align_asr",
+          "select_and_sort",
+          "fade",
+          "visual_match",
+          "subtitles",
+          "transitions",
+          "bgm",
+          "watermark",
+          "flower_text_sfx",
+          "font_style"
+        ],
+        "parameters": {"bgm_level": 3}
+      },
+      "quality_gates": {
+        "duration_tolerance_seconds": 0.8,
+        "require_audio": true,
+        "require_video": true,
+        "require_traceability": true,
+        "require_source_uniqueness": false,
+        "source_overlap_ratio_max": 1,
+        "similarity_threshold": null
+      },
+      "failure_policy": {
+        "max_recut_rounds": 3,
+        "auto_recut_after_quality_gate": true,
+        "allow_random_fallback": false,
+        "official_output_requires_all_gates": true
+      }
+    }
+  }
+}

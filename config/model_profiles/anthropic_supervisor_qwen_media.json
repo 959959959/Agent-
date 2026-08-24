@@ -18,7 +18,7 @@
     },
     "vision_match": {
       "provider": "dashscope",
-      "model": "qwen-vl-plus"
+      "model": "qwen3-vl-flash"
     },
     "subtitle_refine": {
       "provider": "dashscope",

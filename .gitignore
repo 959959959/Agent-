@@ -25,6 +25,30 @@ dist*/
 *.pid
 视频分析报告输出/
 jianying_ui_diagnostic.txt
+exports/
+.dev-liveclip*/
+.resume_work/
+.workbuddy/
+.reasonix/
+_paired_smoke_data/
+
+# Local portable builds, model weights, task databases and user media
+LiveClipAgent_*_2026*/
+model_cache/
+data/
+Material_Library/
+素材库/
+CodexRuntime/
+CodexHome/
+CodexBridge/
+
+# Generated Jianying/acceptance fixtures
+Python脚本流程/_codex*/
+Python脚本流程/_draft_backups/
+Python脚本流程/.step*_path.txt
+.codex_*.jpg
+.jianying_*.png
+frame_*.png
 
 # Local secrets and certificates
 .env

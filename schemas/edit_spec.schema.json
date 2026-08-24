@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local/live-clip-agent/edit-spec.schema.json",
+  "title": "Live Clip EditSpec",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "source_request",
+    "intent",
+    "structure",
+    "boundaries",
+    "visual",
+    "source_constraints",
+    "output"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "compiler": {"type": "string"},
+    "source_request": {"type": "string"},
+    "skill": {"type": "object"},
+    "intent": {
+      "type": "object",
+      "required": ["mode", "include", "exclude", "must_preserve", "must_avoid"],
+      "properties": {
+        "mode": {"enum": ["single", "batch"]},
+        "include": {"type": "array", "items": {"type": "string"}},
+        "exclude": {"type": "array", "items": {"type": "string"}},
+        "must_preserve": {"type": "array", "items": {"type": "string"}},
+        "must_avoid": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "structure": {"type": "object"},
+    "boundaries": {
+      "type": "object",
+      "required": ["start", "end", "lead_in_ms", "tail_after_end_ms"],
+      "properties": {
+        "start": {"const": "first_product_claim"},
+        "end": {"const": "product_explanation_end"},
+        "lead_in_ms": {"type": "integer", "minimum": 0},
+        "tail_after_end_ms": {"type": "integer", "minimum": 0},
+        "start_anchor_phrases": {"type": "array", "items": {"type": "string"}},
+        "end_anchor_phrases": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "visual": {"type": "object"},
+    "source_constraints": {"type": "object"},
+    "output": {
+      "type": "object",
+      "properties": {
+        "draft_only": {"type": "boolean"},
+        "apply_to_selection": {"type": "boolean"}
+      }
+    },
+    "evidence": {"type": "object"}
+  }
+}

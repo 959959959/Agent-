@@ -1,5 +1,13 @@
 """无人值守直播切片 Agent 命令行入口。"""
 
+import sys
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 from live_clip_agent.cli import main
 
 

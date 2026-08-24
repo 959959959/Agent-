@@ -36,6 +36,8 @@ def do_asr(draft_path):
 
     import dashscope
     from dashscope import MultiModalConversation
+    from live_clip_agent.dashscope_runtime import dashscope_request_options
+    from live_clip_agent.model_runtime import role_model
     dashscope.api_key = os.environ.get('DASHSCOPE_API_KEY', '')
 
     audio_uri = f"data:audio/mp3;base64,{audio_b64}"
@@ -50,11 +52,13 @@ def do_asr(draft_path):
         ]
     }]
 
-    print('正在调用千问ASR (qwen3.5-omni-flash)...')
+    model = role_model('asr_refine', 'qwen3.5-omni-flash')
+    print(f'正在调用千问ASR ({model})...')
     resp = MultiModalConversation.call(
-        model='qwen3.5-omni-flash',
+        model=model,
         messages=messages,
-        result_format='message'
+        result_format='message',
+        **dashscope_request_options(),
     )
 
     if resp.status_code != 200:

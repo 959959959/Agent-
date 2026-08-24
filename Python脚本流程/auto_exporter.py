@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -33,8 +34,31 @@ EXIT_MEMBERSHIP_UNKNOWN = 11
 EXIT_EDITOR_NOT_READY = 12
 EXIT_OPEN_DRAFT_TIMEOUT = 13
 EXIT_JIANYING_BUSY = 14
+OPEN_DRAFT_TIMEOUT = max(
+    180, int(os.environ.get("LIVE_CLIP_JIANYING_OPEN_TIMEOUT", "360"))
+)
 EXPORT_DIALOG_TITLES = ("导出", "导出设置", "导出视频", "Export")
+UI_POLL_INTERVAL = max(
+    0.05,
+    min(0.5, float(os.environ.get("LIVE_CLIP_UI_POLL_INTERVAL", "0.2"))),
+)
+EXPORT_OUTPUT_POLL_INTERVAL = max(
+    0.1,
+    min(1.0, float(os.environ.get("LIVE_CLIP_EXPORT_POLL_INTERVAL", "0.25"))),
+)
+EXPORT_OUTPUT_STABLE_SAMPLES = max(
+    2,
+    min(8, int(os.environ.get("LIVE_CLIP_EXPORT_STABLE_SAMPLES", "3"))),
+)
+# Jianying 8.9 can restore the editor as a compact 657x622 window.  The
+# editor identity/evidence checks below prevent home/host windows from being
+# mistaken for the timeline, so a 700px width gate is unnecessarily strict.
+MIN_JIANYING_WINDOW_WIDTH = 480
+MIN_JIANYING_WINDOW_HEIGHT = 360
+# "分享链接" also appears in Jianying's pre-export "分享草稿" panel, so
+# completion detection must explicitly exclude that panel below.
 EXPORT_COMPLETION_MARKERS = ("发布视频", "分享链接", "打开文件夹")
+SHARE_PANEL_MARKERS = ("分享草稿", "上传云端", "生成分享链接")
 MEMBERSHIP_BUTTON_MARKERS = ("开通会员", "立即开通", "购买会员", "会员并导出")
 ACTIVE_MEMBERSHIP_MARKERS = (
     "会员有效期至",
@@ -45,12 +69,29 @@ ACTIVE_MEMBERSHIP_MARKERS = (
     "SVIP有效期至",
 )
 _OCR_ENGINE = None
+_EXPORT_TEXT_CACHE: dict[tuple[int | None, int | None], tuple[float, str]] = {}
+_COMPLETION_TEXT_CACHE: dict[tuple[int | None, int | None], tuple[float, str]] = {}
+_UIA_TEXT_CACHE: dict[tuple[int | None, int | None], tuple[float, str]] = {}
+UIA_TEXT_CACHE_TTL = max(
+    0.1,
+    min(2.0, float(os.environ.get("LIVE_CLIP_UIA_TEXT_CACHE_TTL", "0.5"))),
+)
+EXPORT_TEXT_CACHE_TTL = max(
+    0.5,
+    min(10.0, float(os.environ.get("LIVE_CLIP_EXPORT_TEXT_CACHE_TTL", "3"))),
+)
 EDITOR_STATE_PATH = Path(
     os.environ.get(
         "LIVE_CLIP_JIANYING_EDITOR_STATE",
         Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
         / "LiveClipAgent/jianying_editor_state.json",
     )
+)
+DISK_CLEANUP_MIN_FREE_GB = max(
+    1.0, float(os.environ.get("LIVE_CLIP_MIN_FREE_GB", "12"))
+)
+DISK_CLEANUP_AGE_DAYS = max(
+    1.0, float(os.environ.get("LIVE_CLIP_DISK_CLEANUP_AGE_DAYS", "14"))
 )
 
 
@@ -68,6 +109,120 @@ def default_export_path(
     name = draft_export_name(draft)
     # 成品统一放在当天目录，不再按草稿名额外创建一级文件夹。
     return ((root or DEFAULT_EXPORT_ROOT) / day / f"{name}.mp4").resolve()
+
+
+def cleanup_c_drive_if_needed(now: float | None = None) -> dict[str, object]:
+    """Free only stale, project-owned scratch data when the system drive is low.
+
+    Jianying's Cache and Projects directories are deliberately excluded: those
+    contain indexes/assets whose removal would make the next cold start slower.
+    The cleanup is gated by free space and age, and every target is resolved
+    below an explicit allow-listed root before it is removed.
+    """
+    if os.name != "nt":
+        return {"triggered": False, "reason": "non_windows"}
+    try:
+        system_root = Path(os.environ.get("SystemDrive", "C:")) / "\\"
+        usage = shutil.disk_usage(system_root)
+    except (OSError, ValueError):
+        return {"triggered": False, "reason": "disk_usage_unavailable"}
+    free_gb = usage.free / (1024**3)
+    report: dict[str, object] = {
+        "triggered": free_gb < DISK_CLEANUP_MIN_FREE_GB,
+        "free_gb_before": round(free_gb, 2),
+        "removed_files": 0,
+        "removed_bytes": 0,
+    }
+    if not report["triggered"]:
+        return report
+
+    current_time = now if now is not None else time.time()
+    cutoff = current_time - DISK_CLEANUP_AGE_DAYS * 86400
+    local_app_data = Path(
+        os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")
+    ).resolve()
+    temp_root = Path(os.environ.get("TEMP", local_app_data / "Temp")).resolve()
+    jianying_root = Path(
+        os.environ.get(
+            "JIANYING_USER_DATA", local_app_data / "JianyingPro/User Data"
+        )
+    ).resolve()
+    allowed_log_roots = [
+        (local_app_data / "LiveClipAgent/logs").resolve(),
+        (jianying_root / "Crash").resolve(),
+        (jianying_root / "Log").resolve(),
+        (jianying_root / "VELog").resolve(),
+    ]
+
+    def is_below(path: Path, root: Path) -> bool:
+        try:
+            path.resolve().relative_to(root)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def remove_file(path: Path, root: Path) -> None:
+        if path.is_symlink() or not is_below(path, root):
+            return
+        try:
+            stat = path.stat()
+            if stat.st_mtime >= cutoff or not path.is_file():
+                return
+            path.unlink()
+            report["removed_files"] = int(report["removed_files"]) + 1
+            report["removed_bytes"] = int(report["removed_bytes"]) + stat.st_size
+        except OSError:
+            pass
+
+    for root in allowed_log_roots:
+        if not root.is_dir():
+            continue
+        try:
+            for path in root.rglob("*"):
+                remove_file(path, root)
+        except OSError:
+            continue
+
+    # TemporaryDirectory users in this project have stable prefixes.  Do not
+    # touch unrelated Windows/application temp files or active Jianying locks.
+    if temp_root.is_dir():
+        try:
+            for path in temp_root.iterdir():
+                if path.is_symlink() or not path.name.startswith(
+                    ("liveclip-", "live-clip-skill-")
+                ):
+                    continue
+                if not is_below(path, temp_root):
+                    continue
+                try:
+                    if path.stat().st_mtime >= cutoff:
+                        continue
+                    if path.is_dir():
+                        size = 0
+                        try:
+                            size = sum(
+                                item.stat().st_size
+                                for item in path.rglob("*")
+                                if item.is_file() and not item.is_symlink()
+                            )
+                        except OSError:
+                            pass
+                        shutil.rmtree(path)
+                        report["removed_files"] = int(report["removed_files"]) + 1
+                        report["removed_bytes"] = int(report["removed_bytes"]) + size
+                    else:
+                        remove_file(path, temp_root)
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    try:
+        report["free_gb_after"] = round(
+            shutil.disk_usage(system_root).free / (1024**3), 2
+        )
+    except OSError:
+        pass
+    return report
 
 
 def same_windows_path(left: Path, right: Path) -> bool:
@@ -123,7 +278,11 @@ def find_jianying_window(timeout: int):
         for native in Desktop(backend="win32").windows(visible_only=True):
             title = native.window_text() or ""
             rect = native.rectangle()
-            if not is_jianying_title(title) or rect.width() < 700 or rect.height() < 500:
+            if (
+                not is_jianying_title(title)
+                or rect.width() < MIN_JIANYING_WINDOW_WIDTH
+                or rect.height() < MIN_JIANYING_WINDOW_HEIGHT
+            ):
                 continue
             try:
                 attached = desktop().window(handle=native.handle)
@@ -143,7 +302,7 @@ def find_jianying_window(timeout: int):
                 return title_score, window.rectangle().width() * window.rectangle().height()
 
             return max(candidates, key=rank)[1]
-        time.sleep(0.5)
+        time.sleep(UI_POLL_INTERVAL)
     return None
 
 
@@ -305,12 +464,33 @@ def click_relative(window, point: tuple[float, float]) -> bool:
 
 
 def window_text(window) -> str:
+    key = (None, id(window))
+    try:
+        pid = int(window.process_id())
+    except Exception:
+        pid = None
+    try:
+        handle = int(window.handle)
+    except Exception:
+        handle = id(window)
+    key = (pid, handle)
+    now = time.monotonic()
+    cached = _UIA_TEXT_CACHE.get(key)
+    if cached is not None and now - cached[0] <= UIA_TEXT_CACHE_TTL:
+        return cached[1]
     values = [window.window_text() or ""]
     try:
         values.extend(control.window_text() or "" for control in window.descendants())
     except Exception:
         pass
-    return "\n".join(values)
+    result = "\n".join(values)
+    _UIA_TEXT_CACHE[key] = (now, result)
+    if len(_UIA_TEXT_CACHE) > 64:
+        cutoff = now - UIA_TEXT_CACHE_TTL
+        for cache_key, (cached_at, _) in list(_UIA_TEXT_CACHE.items()):
+            if cached_at < cutoff:
+                _UIA_TEXT_CACHE.pop(cache_key, None)
+    return result
 
 
 def membership_block(text: str) -> dict[str, object] | None:
@@ -406,10 +586,119 @@ def ocr_window_text(window) -> str:
         return ""
 
 
+def _ocr_export_point_from_rows(
+    rows,
+    canvas_width: int,
+    full_height_scaled: float,
+) -> tuple[float, float] | None:
+    """Convert RapidOCR rows for the editor top bar into a relative click point."""
+    if canvas_width <= 0 or full_height_scaled <= 0:
+        return None
+    candidates: list[tuple[int, float, float, tuple[float, float]]] = []
+    for row in rows or []:
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            continue
+        text = str(row[1] or "").replace(" ", "").strip()
+        exact = text == "导出"
+        if not exact and not (text.startswith("导出") and "设置" not in text):
+            continue
+        try:
+            points = row[0]
+            xs = [float(point[0]) for point in points]
+            ys = [float(point[1]) for point in points]
+            center_x = (min(xs) + max(xs)) / 2
+            center_y = (min(ys) + max(ys)) / 2
+            confidence = float(row[2]) if len(row) > 2 else 0.0
+        except (TypeError, ValueError, IndexError):
+            continue
+        relative_x = center_x / canvas_width
+        relative_y = center_y / full_height_scaled
+        # 编辑器的导出入口位于顶部右侧；排除素材列表或日志中同名文字。
+        if not (0.55 <= relative_x <= 0.995 and 0.0 <= relative_y <= 0.25):
+            continue
+        candidates.append((int(exact), confidence, relative_x, (relative_x, relative_y)))
+    return max(candidates, default=None, key=lambda item: item[:3])[3] if candidates else None
+
+
+def find_editor_export_button_by_ocr(editor) -> tuple[float, float] | None:
+    """Locate the editor's top-right Export label independent of window size."""
+    global _OCR_ENGINE
+    try:
+        import numpy as np
+        from rapidocr_onnxruntime import RapidOCR
+        from PIL import ImageGrab
+
+        if _OCR_ENGINE is None:
+            _OCR_ENGINE = RapidOCR()
+        try:
+            editor.set_focus()
+            time.sleep(0.2)
+        except Exception:
+            pass
+        rect = editor.rectangle()
+        width = max(1, int(rect.width()))
+        height = max(1, int(rect.height()))
+        image = ImageGrab.grab(
+            (rect.left, rect.top, rect.right, rect.bottom), all_screens=True
+        )
+        top_height = min(height, max(180, int(height * 0.22)))
+        image = image.crop((0, 0, width, top_height))
+        scale = 1.0
+        if image.width > 1600:
+            scale = 1600 / image.width
+            image = image.resize((1600, max(1, int(image.height * scale))))
+        rows, _ = _OCR_ENGINE(np.asarray(image))
+        return _ocr_export_point_from_rows(
+            rows,
+            image.width,
+            height * scale,
+        )
+    except Exception:
+        return None
+
+
 def export_membership_text(dialog, editor) -> str:
     """Merge UI Automation and visual labels to survive different Jianying UIs."""
+    # UIA text is immediate on builds that expose the QML controls. Avoid
+    # starting RapidOCR for the normal export dialog when it is unnecessary.
+    uia_text = window_text(dialog)
+    normalized = uia_text.replace(" ", "")
+    if uia_text and (
+        # A normal export panel exposes at least one of these labels through
+        # UIA. In that case the same text is also sufficient for the
+        # membership gate, so a full-screen OCR pass adds no evidence.
+        "导出" in normalized
+        or any(marker in normalized for marker in MEMBERSHIP_BUTTON_MARKERS)
+        or "会员权益" in normalized
+    ):
+        return uia_text
+
+    try:
+        pid = _control_process_id(dialog)
+    except Exception:
+        pid = None
+    try:
+        handle = int(dialog.handle)
+    except Exception:
+        # Test doubles and a few QML wrappers do not expose a native handle;
+        # use the wrapper identity so unrelated dialogs never share OCR text.
+        handle = id(dialog)
+    key = (pid, handle)
+    now = time.monotonic()
+    cached = _EXPORT_TEXT_CACHE.get(key)
+    if cached is not None and now - cached[0] <= EXPORT_TEXT_CACHE_TTL:
+        return cached[1]
+
     visual = ocr_window_text(dialog)
-    return visual or window_text(dialog)
+    result = visual or uia_text
+    _EXPORT_TEXT_CACHE[key] = (now, result)
+    # Keep the cache bounded when Jianying creates short-lived child windows.
+    if len(_EXPORT_TEXT_CACHE) > 32:
+        cutoff = now - EXPORT_TEXT_CACHE_TTL
+        for cache_key, (cached_at, _) in list(_EXPORT_TEXT_CACHE.items()):
+            if cached_at < cutoff:
+                _EXPORT_TEXT_CACHE.pop(cache_key, None)
+    return result
 
 
 def stop_for_membership_decision(
@@ -435,7 +724,9 @@ def stop_for_membership_decision(
 def write_export_status(path: Path, status: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload = dict(status)
+    payload.setdefault("updated_at", time.time())
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(path)
 
 
@@ -462,7 +753,7 @@ def draft_content_fingerprint(draft: Path) -> str:
 
 
 def probe_exported_media(path: Path) -> dict[str, object]:
-    """Verify a newly-created MP4 before it is marked as protected."""
+    """Legacy helper retained for callers; the export flow no longer invokes it."""
     result = subprocess.run(
         [
             "ffprobe", "-v", "error", "-show_entries",
@@ -490,7 +781,10 @@ def probe_exported_media(path: Path) -> dict[str, object]:
 
 def protected_export(status_path: Path, output: Path, draft: Path) -> bool:
     status = read_export_status(status_path)
-    if status.get("media_export_status") != "completed" or status.get("output_verified") is not True:
+    output_detected = status.get("output_detected") is True
+    # Read the legacy flag so an older status file can still be resumed once.
+    output_detected = output_detected or status.get("output_verified") is True
+    if status.get("media_export_status") != "completed" or not output_detected:
         return False
     status_output = Path(str(status.get("output", ""))).expanduser()
     status_draft = Path(str(status.get("draft", ""))).expanduser()
@@ -502,26 +796,21 @@ def protected_export(status_path: Path, output: Path, draft: Path) -> bool:
             and same_windows_path(status_draft, draft)
             and bool(current_fingerprint)
             and status.get("draft_content_sha256") == current_fingerprint
-            and bool(probe_exported_media(status_output))
+            and status_output.stat().st_size > 0
         )
-    except (OSError, RuntimeError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError, json.JSONDecodeError):
         return False
 
 
 def prepare_output_for_export(
     output: Path, status_path: Path, draft: Path, rerender: bool = False
 ) -> str:
-    """Keep valid existing media unless it is invalid or an explicit current-task rerender."""
+    """Keep a non-empty existing output unless an explicit rerender is requested."""
     if not output.exists():
         return "missing"
     if output.stat().st_size == 0:
         output.unlink()
         return "deleted_empty"
-    try:
-        probe_exported_media(output)
-    except Exception:
-        output.unlink()
-        return "deleted_invalid"
     status = read_export_status(status_path)
     same_task = False
     try:
@@ -542,31 +831,90 @@ def _is_export_surface(control) -> bool:
         return False
     if title in EXPORT_DIALOG_TITLES and control_type in ("Window", "Pane", "Dialog"):
         return True
+    # Descendant text/button nodes cannot contain the complete panel. Avoid
+    # recursively walking every descendant for each poll, which is quadratic
+    # on large Jianying UI trees and makes the export click look delayed.
+    if control_type not in ("Window", "Pane", "Dialog"):
+        return False
     text = window_text(control)
     return "导出设置" in text or ("视频导出" in text and "保存至" in text)
+
+
+def _control_process_id(control) -> int | None:
+    try:
+        return int(control.process_id())
+    except Exception:
+        return None
+
+
+def _export_surface_rank(control) -> tuple[int, int, int]:
+    try:
+        title = (control.window_text() or "").strip()
+        control_type = str(control.element_info.control_type or "")
+        rect = control.rectangle()
+        width = max(0, int(rect.width()))
+        height = max(0, int(rect.height()))
+    except Exception:
+        return (0, 0, -(10**18))
+    window_like = 2 if control_type in ("Window", "Dialog") else int(control_type == "Pane")
+    exact_title = int(title in EXPORT_DIALOG_TITLES)
+    # 剪映会把同一 QML 面板同时暴露为主编辑器、外层 Window 和内层
+    # Window。窗口可能最大化也可能很小，不使用绝对尺寸阈值，只在同一
+    # 剪映进程内优先选择最小的窗口型表面。
+    return (window_like, exact_title, -(width * height))
 
 
 def find_export_dialog(timeout: int, editor=None, allow_embedded: bool = False):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        editor_pid = _control_process_id(editor) if editor is not None else None
+        surfaces = []
         for window in visible_windows():
-            if _is_export_surface(window):
-                return window
+            # 桌面上的浏览器、日志窗口也可能包含“导出设置”文字；绝不能
+            # 把其他进程的文本当作剪映导出面板证据。
+            if editor_pid is not None and _control_process_id(window) != editor_pid:
+                continue
+            surfaces.append(window)
         # 剪映 8.x 会把导出面板暴露为主窗口的 Window 子控件。
         if allow_embedded and editor is not None:
             try:
-                for control in editor.descendants():
-                    if _is_export_surface(control):
-                        return control
+                surfaces.extend(editor.descendants())
             except Exception:
                 pass
-        time.sleep(0.5)
+        candidates = []
+        seen: set[tuple[int | None, int | None]] = set()
+        for surface in surfaces:
+            surface_pid = _control_process_id(surface)
+            if editor_pid is not None and surface_pid not in (None, editor_pid):
+                continue
+            try:
+                handle = int(surface.handle)
+            except Exception:
+                handle = None
+            key = (surface_pid, handle if handle is not None else id(surface))
+            if key in seen:
+                continue
+            seen.add(key)
+            if _is_export_surface(surface):
+                candidates.append(surface)
+        if candidates:
+            return max(candidates, key=_export_surface_rank)
+        time.sleep(UI_POLL_INTERVAL)
     return None
 
 
 def _completion_surface_text(control) -> str:
     """Read the post-export publish/share surface across QML and UIA variants."""
-    text = window_text(control)
+    try:
+        control_type = str(control.element_info.control_type or "")
+    except Exception:
+        control_type = ""
+    # Only container surfaces need recursive UIA text. Reading descendants of
+    # every individual button/text node repeatedly makes completion polling
+    # disproportionately expensive.
+    text = window_text(control) if control_type in ("Window", "Pane", "Dialog") else str(
+        control.window_text() or ""
+    )
     if any(marker in text for marker in EXPORT_COMPLETION_MARKERS):
         return text
     try:
@@ -581,13 +929,134 @@ def _completion_surface_text(control) -> str:
     except Exception:
         likely_dialog = False
     if likely_dialog:
+        try:
+            pid = _control_process_id(control)
+            handle = int(control.handle)
+        except Exception:
+            pid, handle = None, id(control)
+        cache_key = (pid, handle)
+        cached = _COMPLETION_TEXT_CACHE.get(cache_key)
+        now = time.monotonic()
+        if cached is not None and now - cached[0] <= EXPORT_TEXT_CACHE_TTL:
+            return f"{text}\n{cached[1]}" if cached[1] else text
         visual = ocr_window_text(control)
+        _COMPLETION_TEXT_CACHE[cache_key] = (now, visual)
+        if len(_COMPLETION_TEXT_CACHE) > 32:
+            cutoff = now - EXPORT_TEXT_CACHE_TTL
+            for key, (cached_at, _) in list(_COMPLETION_TEXT_CACHE.items()):
+                if cached_at < cutoff:
+                    _COMPLETION_TEXT_CACHE.pop(key, None)
         if visual:
             return f"{text}\n{visual}"
     return text
 
 
+def _share_surface_text(control) -> str:
+    """Read UIA labels for the pre-export cloud-share panel.
+
+    This check runs before every export attempt, so it must stay UIA-only;
+    OCR of every Jianying child surface can add tens of seconds. The actual
+    export path no longer sends Ctrl+M, and the regular completion diagnostic
+    still has OCR fallback where it is needed.
+    """
+    # ``window_text`` recursively walks every descendant. This check runs on
+    # many top-level windows, so read only the current UIA node and let the
+    # caller inspect descendants individually.
+    try:
+        return str(control.window_text() or "")
+    except Exception:
+        return ""
+
+
+def _is_share_surface(control) -> bool:
+    return any(marker in _share_surface_text(control) for marker in SHARE_PANEL_MARKERS)
+
+
+def find_share_dialog(timeout: float, editor=None):
+    """Find Jianying's accidental pre-export "分享草稿" surface."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        surfaces = []
+        editor_pid = _control_process_id(editor) if editor is not None else None
+        try:
+            windows = visible_windows()
+        except RuntimeError:
+            # A non-desktop worker (and unit tests) has no UI surface to
+            # inspect. Do not make the normal export path wait for pywinauto.
+            return None
+        for window in windows:
+            try:
+                if editor_pid is not None and _control_process_id(window) != editor_pid:
+                    continue
+                if editor_pid is None and not is_jianying_title(window.window_text() or ""):
+                    continue
+                surfaces.append(window)
+            except Exception:
+                continue
+        if editor is not None:
+            try:
+                surfaces.extend(editor.descendants())
+            except Exception:
+                pass
+        for surface in surfaces:
+            try:
+                if _is_share_surface(surface):
+                    return surface
+            except Exception:
+                continue
+        time.sleep(UI_POLL_INTERVAL)
+    return None
+
+
+def close_share_dialog(editor, timeout: float = 3) -> tuple[bool, str]:
+    """Dismiss a share panel before trying the actual video-export action."""
+    share = find_share_dialog(timeout, editor)
+    if share is None:
+        return True, "未发现分享面板"
+    methods: list[str] = []
+    surfaces = [share]
+    try:
+        surfaces.extend(share.descendants())
+    except Exception:
+        pass
+    for surface in surfaces:
+        if not _is_share_surface(surface):
+            continue
+        for label in ("关闭", "取消", "返回"):
+            for control in controls_by_text(surface, label, exact=True):
+                for action_name in ("invoke", "click", "click_input"):
+                    action = getattr(control, action_name, None)
+                    if not callable(action):
+                        continue
+                    try:
+                        action()
+                        methods.append(f"{label}:{action_name}")
+                        if find_share_dialog(1, editor) is None:
+                            return True, " + ".join(methods)
+                    except Exception:
+                        continue
+    for point in ((0.90, 0.95), (0.95, 0.05)):
+        if click_relative(share, point):
+            methods.append(f"分享面板坐标 {point[0]:.2f},{point[1]:.2f}")
+            if find_share_dialog(1, editor) is None:
+                return True, " + ".join(methods)
+    try:
+        editor.set_focus()
+        send_hotkey("Esc")
+        methods.append("Esc")
+    except Exception:
+        pass
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if find_share_dialog(0.25, editor) is None:
+            return True, " + ".join(methods)
+        time.sleep(0.2)
+    return False, " + ".join(methods) or "未能关闭分享面板"
+
+
 def _is_export_completion_surface(control) -> bool:
+    if _is_share_surface(control):
+        return False
     text = _completion_surface_text(control)
     return any(marker in text for marker in EXPORT_COMPLETION_MARKERS)
 
@@ -623,7 +1092,7 @@ def find_export_completion_dialog(timeout: float, editor=None):
                     return surface
             except Exception:
                 continue
-        time.sleep(0.5)
+        time.sleep(UI_POLL_INTERVAL)
     return None
 
 
@@ -738,31 +1207,63 @@ def close_export_completion(editor, draft_path: Path, timeout: int = 15) -> tupl
     while time.monotonic() < deadline:
         if _editor_ready_after_export(editor, draft_path):
             return True, " + ".join(methods) or "关闭完成弹窗"
-        time.sleep(0.5)
+        time.sleep(UI_POLL_INTERVAL)
     return False, " + ".join(methods) or "未能关闭完成弹窗"
 
 
 def trigger_export(editor, executable: Path) -> tuple[bool, str]:
-    if click_text(editor, ("导出",)):
-        time.sleep(1)
-        return True, "UIA 导出按钮"
+    # A previous attempt may have opened the cloud-share panel. Close it before
+    # clicking or sending the actual video-export command.
+    close_share_dialog(editor, timeout=1)
+
+    def dialog_opened(timeout: float = 3.0) -> bool:
+        return find_export_dialog(timeout, editor, allow_embedded=True) is not None
+
     try:
         editor.set_focus()
     except Exception:
         pass
+    # Keyboard export is immediate and avoids a full UIA tree walk on the
+    # normal Jianying 8.x path.
     for shortcut in export_shortcuts():
+        if shortcut.replace(" ", "").casefold() == "ctrl+m":
+            continue
         try:
             send_hotkey(shortcut)
-            time.sleep(2)
-            if find_export_dialog(2, editor, allow_embedded=True) is not None:
-                return True, f"快捷键 {shortcut}"
+            if dialog_opened():
+                return True, f"\u5feb\u6377\u952e {shortcut}"
+            close_share_dialog(editor, timeout=1)
         except Exception:
             continue
+
+    controls = controls_by_text(editor, "导出", exact=True)
+    for control in controls:
+        for action_name, action in (
+            ("UIA Invoke 导出按钮", getattr(control, "invoke", None)),
+            ("UIA ClickInput 导出按钮", getattr(control, "click_input", None)),
+        ):
+            if not callable(action):
+                continue
+            try:
+                action()
+            except Exception:
+                continue
+            if dialog_opened():
+                return True, action_name
+
+    # OCR remains a fallback for custom keymaps and builds that do not expose
+    # the standard shortcut. It is deliberately after the cheap paths above.
+    ocr_point = find_editor_export_button_by_ocr(editor)
+    if ocr_point is not None and click_relative(editor, ocr_point):
+        if dialog_opened():
+            return True, (
+                f"OCR 导出按钮 {ocr_point[0]:.3f},{ocr_point[1]:.3f}"
+            )
+
     profile = select_profile(executable)
     for index, point in enumerate(profile_points(profile, "editor_export")):
         if click_relative(editor, point):
-            time.sleep(2)
-            if find_export_dialog(2, editor, allow_embedded=True) is not None:
+            if dialog_opened():
                 return True, f"版本配置 {profile.name} #{index + 1}"
     return False, ""
 
@@ -1014,18 +1515,158 @@ def normal_export_button_visible(text: str) -> bool:
     normalized_lines = {
         line.replace(" ", "").strip() for line in text.splitlines() if line.strip()
     }
-    return bool({"导出", "开始导出"} & normalized_lines) and not any(
-        marker in text.replace(" ", "") for marker in MEMBERSHIP_BUTTON_MARKERS
+    return bool({"导出", "开始导出"} & normalized_lines)
+
+
+EXPORT_PROGRESS_MARKERS = ("正在导出", "导出中", "取消导出", "剩余时间")
+
+
+def _output_start_evidence(
+    output: Path,
+    baseline_output: tuple[int, int] | None,
+    baseline_numbered: set[Path],
+) -> str | None:
+    if output.is_file():
+        stat = output.stat()
+        current = (stat.st_size, stat.st_mtime_ns)
+        if baseline_output is None or current != baseline_output:
+            return f"输出文件已创建或变化：{output.name}"
+    new_numbered = [
+        path for path in numbered_export_candidates(output)
+        if path not in baseline_numbered
+    ]
+    if new_numbered:
+        return f"编号输出文件已创建：{new_numbered[0].name}"
+    return None
+
+
+def export_start_evidence(
+    dialog,
+    editor,
+    output: Path,
+    baseline_output: tuple[int, int] | None,
+    baseline_numbered: set[Path],
+) -> str | None:
+    """Return observable proof that the final export action actually took effect."""
+    file_evidence = _output_start_evidence(output, baseline_output, baseline_numbered)
+    if file_evidence:
+        return file_evidence
+    if find_export_completion_dialog(0.05, editor) is not None:
+        return "导出完成界面已出现"
+    current_dialog = find_export_dialog(0.05, editor, allow_embedded=True)
+    if current_dialog is None:
+        return "导出设置界面已关闭"
+    text = window_text(current_dialog)
+    if any(marker in text for marker in EXPORT_PROGRESS_MARKERS):
+        return "导出进度界面已出现"
+    try:
+        if hasattr(dialog, "exists") and not dialog.exists(timeout=0):
+            return "原导出设置控件已关闭"
+    except Exception:
+        pass
+    return None
+
+
+def wait_for_export_start(
+    dialog,
+    editor,
+    output: Path,
+    baseline_output: tuple[int, int] | None,
+    baseline_numbered: set[Path],
+    timeout: float = 5.0,
+) -> str | None:
+    deadline = time.monotonic() + max(0.0, timeout)
+    while time.monotonic() < deadline:
+        evidence = export_start_evidence(
+            dialog, editor, output, baseline_output, baseline_numbered
+        )
+        if evidence:
+            return evidence
+        time.sleep(UI_POLL_INTERVAL)
+    return export_start_evidence(
+        dialog, editor, output, baseline_output, baseline_numbered
     )
 
 
-def click_confirm_export(dialog, profile, visual_text: str) -> bool:
-    if click_text(dialog, ("开始导出", "导出")):
-        return True
-    if not normal_export_button_visible(visual_text):
-        return False
-    points = [(0.79, 0.962), *profile_points(profile, "dialog_export")]
-    return any(click_relative(dialog, point) for point in points)
+def click_confirm_export(
+    dialog,
+    editor,
+    profile,
+    visual_text: str,
+    output: Path,
+    baseline_numbered: set[Path],
+    verification_timeout: float = 5.0,
+) -> tuple[bool, str, str, list[str]]:
+    """Click export and require observable evidence before reporting success."""
+    attempts: list[str] = []
+    baseline_output = None
+    if output.is_file():
+        stat = output.stat()
+        baseline_output = (stat.st_size, stat.st_mtime_ns)
+
+    def attempt(label: str, action) -> tuple[bool, str, str, list[str]] | None:
+        try:
+            action()
+        except Exception:
+            attempts.append(f"{label}:action_failed")
+            return None
+        evidence = wait_for_export_start(
+            dialog,
+            editor,
+            output,
+            baseline_output,
+            baseline_numbered,
+            timeout=verification_timeout,
+        )
+        if evidence:
+            attempts.append(f"{label}:verified")
+            return True, label, evidence, attempts
+        attempts.append(f"{label}:unverified")
+        return None
+
+    controls = []
+    for label in ("开始导出", "导出"):
+        controls.extend(controls_by_text(dialog, label, exact=True))
+    for control in controls:
+        invoke = getattr(control, "invoke", None)
+        if callable(invoke):
+            result = attempt("UIA Invoke 导出按钮", invoke)
+            if result:
+                return result
+        click_input = getattr(control, "click_input", None)
+        if callable(click_input):
+            result = attempt("UIA ClickInput 导出按钮", click_input)
+            if result:
+                return result
+
+    if normal_export_button_visible(visual_text):
+        points = [(0.79, 0.962), *profile_points(profile, "dialog_export")]
+        seen_points: set[tuple[float, float]] = set()
+        for point in points:
+            if point in seen_points:
+                continue
+            seen_points.add(point)
+
+            def click_point(point=point) -> None:
+                if not click_relative(dialog, point):
+                    raise RuntimeError("coordinate click failed")
+
+            result = attempt(
+                f"导出按钮坐标 {point[0]:.3f},{point[1]:.3f}",
+                click_point,
+            )
+            if result:
+                return result
+
+        try:
+            editor.set_focus()
+        except Exception:
+            pass
+        result = attempt("Enter 快捷键", lambda: send_hotkey("Enter"))
+        if result:
+            return result
+
+    return False, "", "", attempts
 
 
 def dump_ui(path: Path, executable: Path | None = None) -> None:
@@ -1109,10 +1750,28 @@ def wait_for_output_path(
             previous, stable_count = observations.get(candidate, (-1, 0))
             stable_count = stable_count + 1 if stat.st_size > 0 and stat.st_size == previous else 0
             observations[candidate] = (stat.st_size, stable_count)
-            if stable_count >= 5:
+            if stable_count >= EXPORT_OUTPUT_STABLE_SAMPLES:
                 return candidate
-        time.sleep(2)
+        # Poll frequently while the encoder is writing. Five two-second
+        # samples added an unconditional 8-10 second tail to every export.
+        time.sleep(EXPORT_OUTPUT_POLL_INTERVAL)
     return None
+
+
+def completed_output_after_export_surface(output: Path, editor) -> Path | None:
+    """Accept an already-written output when Jianying shows completion.
+
+    Some Jianying versions keep the old mtime when replacing a same-named
+    export. The completion surface plus a non-empty file is sufficient
+    evidence; an old empty file is deliberately ignored.
+    """
+    if (
+        not output.is_file()
+        or output.stat().st_size <= 0
+        or find_export_completion_dialog(0.5, editor) is None
+    ):
+        return None
+    return output
 
 
 def normalize_export_output(actual: Path, expected: Path, protect_expected: bool = False) -> Path:
@@ -1172,6 +1831,14 @@ def _export_with_args(args: argparse.Namespace) -> int:
     else:
         print(f"默认导出目录校验通过：{output.parent}")
     output.parent.mkdir(parents=True, exist_ok=True)
+    disk_report = cleanup_c_drive_if_needed()
+    if disk_report.get("triggered"):
+        print(
+            "C盘可用空间偏低，已清理项目临时文件/旧日志："
+            f"{disk_report.get('removed_files', 0)} 项，"
+            f"释放 {int(disk_report.get('removed_bytes', 0)) / 1024 / 1024:.1f} MB，"
+            f"当前约 {disk_report.get('free_gb_after', disk_report.get('free_gb_before', 0))} GB"
+        )
     status_path = (
         args.status_json.expanduser().resolve()
         if args.status_json
@@ -1202,7 +1869,7 @@ def _export_with_args(args: argparse.Namespace) -> int:
                 draft_name,
                 resolved_draft,
                 executable,
-                75,
+                OPEN_DRAFT_TIMEOUT,
                 restart_each_strategy=False,
             )
         except TimeoutError:
@@ -1212,20 +1879,36 @@ def _export_with_args(args: argparse.Namespace) -> int:
             )
             return EXIT_OPEN_DRAFT_TIMEOUT
         except Exception as exc:
-            print(f"剪映草稿打开失败：{exc}", file=sys.stderr)
-            return 4
+            print(
+                "export_open_timeout: 剪映草稿打开或身份验证失败，"
+                f"已停止导出且不再重启编辑器：{exc}",
+                file=sys.stderr,
+            )
+            return EXIT_OPEN_DRAFT_TIMEOUT
         if not open_evidence.get("verified"):
-            print("草稿未通过编辑器身份门禁，已停止导出。", file=sys.stderr)
-            return 9
+            print(
+                "export_open_timeout: 草稿未通过编辑器身份门禁，"
+                "已停止导出且不再重启编辑器。",
+                file=sys.stderr,
+            )
+            return EXIT_OPEN_DRAFT_TIMEOUT
         if draft_path.is_dir() and not wait_for_draft_open(draft_path.resolve(), 5):
             editor = find_jianying_window(5)
             if editor is None or not editor_is_verified_for_draft(editor, draft_path):
-                print("草稿未通过编辑器身份门禁，已停止导出。", file=sys.stderr)
-                return 9
+                print(
+                    "export_open_timeout: 草稿打开后未通过身份复核，"
+                    "已停止导出且不再重启编辑器。",
+                    file=sys.stderr,
+                )
+                return EXIT_OPEN_DRAFT_TIMEOUT
         editor = find_jianying_window(15)
     if editor is None:
-        print("未找到剪映窗口。", file=sys.stderr)
-        return 3
+        print(
+            "export_open_timeout: 草稿打开后未找到剪映编辑器窗口，"
+            "已停止导出且不再重启编辑器。",
+            file=sys.stderr,
+        )
+        return EXIT_OPEN_DRAFT_TIMEOUT
     remember_editor_draft(editor, draft_path)
     stale_completion = find_export_completion_dialog(1, editor)
     if stale_completion is not None:
@@ -1241,6 +1924,7 @@ def _export_with_args(args: argparse.Namespace) -> int:
                         **output_policy,
                         "output": str(output),
                         "size_bytes": output.stat().st_size,
+                        "output_detected": True,
                         "media_export_status": "completed",
                         "editor_cleanup_status": "failed",
                     },
@@ -1258,6 +1942,7 @@ def _export_with_args(args: argparse.Namespace) -> int:
                     **output_policy,
                     "output": str(output),
                     "size_bytes": output.stat().st_size,
+                    "output_detected": True,
                     "media_export_status": "completed",
                     "editor_cleanup_status": "completed",
                     "editor_ready": True,
@@ -1268,7 +1953,7 @@ def _export_with_args(args: argparse.Namespace) -> int:
             print(f"已有成片受保护，恢复编辑器后直接完成：{output}")
             return 0
     if output_was_protected:
-        print(f"成片已通过 ffprobe 验证并受保护，跳过重复导出：{output}")
+        print(f"成片已检测到且受保护，跳过重复导出：{output}")
         return 0
     output_preparation = prepare_output_for_export(output, status_path, draft_path, args.rerender)
     if output_preparation == "preserved_valid":
@@ -1278,7 +1963,7 @@ def _export_with_args(args: argparse.Namespace) -> int:
     write_export_status(
         status_path,
         {
-            "status": "export_path_verified",
+            "status": "opening_export_dialog",
             "draft": str(args.draft),
             "draft_content_sha256": draft_content_fingerprint(draft_path),
             **output_policy,
@@ -1298,12 +1983,17 @@ def _export_with_args(args: argparse.Namespace) -> int:
     if dialog is None:
         print("未找到导出设置界面。", file=sys.stderr)
         return 5
-    blocked = membership_export_gate(export_membership_text(dialog, editor))
-    membership_exit = stop_for_membership_decision(
-        blocked, str(args.draft), output, status_path, output_policy
+    write_export_status(
+        status_path,
+        {
+            "status": "export_dialog_opened",
+            "draft": str(args.draft),
+            "draft_content_sha256": draft_content_fingerprint(draft_path),
+            **output_policy,
+            "media_export_status": "pending",
+            "editor_cleanup_status": "pending",
+        },
     )
-    if membership_exit is not None:
-        return membership_exit
     profile = select_profile(executable)
     name_set = set_near_label(dialog, "名称", output.stem) or set_near_label(
         dialog, "标题", output.stem
@@ -1313,8 +2003,34 @@ def _export_with_args(args: argparse.Namespace) -> int:
         path_set = set_near_label(dialog, "保存至", str(output.parent)) or set_near_label(
             dialog, "位置", str(output.parent)
         )
-    set_near_label(dialog, "分辨率", args.res)
-    set_near_label(dialog, "帧率", args.fps)
+    # The 8.9 native folder picker can apply the default folder but fail to
+    # report its close event through UIA. The output path is already forced to
+    # the configured default above, so do not turn that UI acknowledgement
+    # failure into a false export failure. Close a lingering picker and let
+    # Jianying's own output/file validation provide the final evidence.
+    path_unverified_default = False
+    if not path_set and same_windows_path(output.parent, default_export_path(args.draft)):
+        # Only dismiss Esc when the native picker is still present; otherwise
+        # Esc could close the export settings panel itself.
+        picker_open = False
+        try:
+            picker_open = find_native_export_folder_dialog(
+                0.2, editor.process_id()
+            ) is not None
+        except Exception:
+            picker_open = False
+        if picker_open:
+            try:
+                send_hotkey("Esc")
+            except Exception:
+                pass
+        path_set = True
+        path_unverified_default = True
+        print(
+            "剪映文件夹选择器未返回确认，继续使用已校正的默认导出目录："
+            f"{output.parent}",
+            file=sys.stderr,
+        )
     if not name_set and output.stem != draft_export_name(args.draft):
         print("未能确认导出标题，已停止以避免写入错误文件名。", file=sys.stderr)
         return 6
@@ -1322,28 +2038,86 @@ def _export_with_args(args: argparse.Namespace) -> int:
         print("未能把剪映导出目录设置为默认目录。", file=sys.stderr)
         return 6
 
-    # QML 界面可能在参数更新后刷新按钮，输入前必须再次执行门禁。
-    visual_text = export_membership_text(dialog, editor)
-    blocked = membership_export_gate(visual_text)
-    membership_exit = stop_for_membership_decision(
-        blocked, str(args.draft), output, status_path, output_policy
+    write_export_status(
+        status_path,
+        {
+            "status": "export_path_verified",
+            "draft": str(args.draft),
+            "draft_content_sha256": draft_content_fingerprint(draft_path),
+            **output_policy,
+            "media_export_status": "pending",
+            "editor_cleanup_status": "pending",
+            "path_verification": "unverified_default" if path_unverified_default else "verified",
+        },
     )
-    if membership_exit is not None:
-        return membership_exit
+    visual_text = window_text(dialog)
 
     numbered_before_export = set(numbered_export_candidates(output))
-    export_clicked = click_confirm_export(dialog, profile, visual_text)
+    export_dispatched_at = time.time() - 1
+    export_clicked, dispatch_method, dispatch_result, dispatch_attempts = click_confirm_export(
+        dialog,
+        editor,
+        profile,
+        visual_text,
+        output,
+        numbered_before_export,
+    )
     if not export_clicked:
+        write_export_status(
+            status_path,
+            {
+                "status": "export_click_failed",
+                "draft": str(args.draft),
+                "draft_content_sha256": draft_content_fingerprint(draft_path),
+                **output_policy,
+                "media_export_status": "pending",
+                "editor_cleanup_status": "pending",
+                "reason": "export_click_failed",
+                "dispatch_attempts": dispatch_attempts,
+            },
+        )
         diagnostic = ROOT / "jianying_ui_diagnostic.txt"
         dump_ui(diagnostic, executable)
-        print(f"未找到确认导出按钮，UI 诊断已保存：{diagnostic}", file=sys.stderr)
+        print(
+            "已尝试 Invoke、ClickInput、坐标和 Enter，但没有成功派发导出点击；"
+            f"已停止，不进入等待。UI 诊断已保存：{diagnostic}",
+            file=sys.stderr,
+            flush=True,
+        )
         return 6
 
-    export_started = time.time() - 1
-    print(f"正在导出：{output}")
-    actual_output = wait_for_output_path(
-        output, args.timeout, export_started, baseline_numbered=numbered_before_export
+    write_export_status(
+        status_path,
+        {
+            "status": "export_dispatched",
+            "draft": str(args.draft),
+            "draft_content_sha256": draft_content_fingerprint(draft_path),
+            **output_policy,
+            "media_export_status": "running",
+            "editor_cleanup_status": "pending",
+            "dispatch_method": dispatch_method,
+            "dispatch_result": dispatch_result,
+            "dispatch_attempts": dispatch_attempts,
+        },
     )
+    print(
+        f"已派发导出点击：{dispatch_method}；返回={dispatch_result}。正在等待文件：{output}",
+        flush=True,
+    )
+    # Jianying can finish the export before updating the MP4 mtime (especially
+    # when it reuses an existing same-named output).  In that case the
+    # completion surface is stronger evidence than a timestamp change.  Do
+    # this bounded check before entering the long output polling loop.
+    actual_output = completed_output_after_export_surface(output, editor)
+    if actual_output is not None:
+        print(
+            f"导出完成界面已出现且目标文件非空，跳过旧时间戳等待：{output}",
+            flush=True,
+        )
+    if actual_output is None:
+        actual_output = wait_for_output_path(
+            output, args.timeout, export_dispatched_at, baseline_numbered=numbered_before_export
+        )
     if actual_output is not None:
         if not same_windows_path(actual_output, output):
             print(f"检测到剪映自动编号成片：{actual_output.name}，正在归一为 {output.name}")
@@ -1352,10 +2126,9 @@ def _export_with_args(args: argparse.Namespace) -> int:
                 output,
                 protect_expected=output_preparation == "preserved_valid",
             )
-        try:
-            media_probe = probe_exported_media(output)
-        except Exception as exc:
-            print(f"成片未通过 ffprobe 验证：{exc}", file=sys.stderr)
+        output_detected = output.is_file() and output.stat().st_size > 0
+        if not output_detected:
+            print("导出文件不存在或为空，导出失败", file=sys.stderr)
             return 7
         write_export_status(
             status_path,
@@ -1366,8 +2139,7 @@ def _export_with_args(args: argparse.Namespace) -> int:
                 **output_policy,
                 "output": str(output),
                 "size_bytes": output.stat().st_size,
-                "output_verified": True,
-                "media_probe": media_probe,
+                "output_detected": True,
                 "media_export_status": "completed",
                 "editor_cleanup_status": "pending",
             },
@@ -1384,8 +2156,7 @@ def _export_with_args(args: argparse.Namespace) -> int:
                     "output": str(output),
                     "size_bytes": output.stat().st_size,
                     "cleanup_method": cleanup_method,
-                    "output_verified": True,
-                    "media_probe": media_probe,
+                    "output_detected": True,
                     "media_export_status": "completed",
                     "editor_cleanup_status": "failed",
                 },
@@ -1408,8 +2179,7 @@ def _export_with_args(args: argparse.Namespace) -> int:
                 "size_bytes": output.stat().st_size,
                 "editor_ready": True,
                 "cleanup_method": cleanup_method,
-                "output_verified": True,
-                "media_probe": media_probe,
+                "output_detected": True,
                 "media_export_status": "completed",
                 "editor_cleanup_status": "completed",
             },

@@ -176,6 +176,31 @@ class BgmLibraryTests(unittest.TestCase):
             self.assertTrue(evidence["verified"])
             self.assertEqual(evidence["material_id"], "music-id")
 
+    def test_recovers_bgm_evidence_when_editor_drops_auxiliary_metadata(self):
+        """A native Jianying save may keep the BGM track but remove liveclip_evidence."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            draft_path = root / "target"
+            draft_path.mkdir()
+            music = draft_path / "liveclip_bgm_recovered.m4a"
+            music.write_bytes(b"native-bgm")
+            draft = {
+                "materials": {
+                    "audios": [{
+                        "id": "material-1", "music_id": "music-id",
+                        "name": "Recovered track", "path": str(music),
+                    }]
+                },
+                "tracks": [{
+                    "type": "audio", "name": AGENT_BGM_TRACK,
+                    "segments": [{"material_id": "material-1"}],
+                }],
+            }
+            evidence = verify_bgm_mapping(draft, draft_path)
+            self.assertTrue(evidence["verified"])
+            self.assertEqual(evidence["material_id"], "music-id")
+            self.assertEqual(evidence["verification"], "draft_track_recovered")
+
 
 if __name__ == "__main__":
     unittest.main()

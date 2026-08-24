@@ -30,7 +30,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parent
-ASR_HELPER = ROOT / "步骤3-文本匹配ASR.py"
+ASR_HELPER = ROOT / "步骤3-ASR转写.py"
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".flv", ".webm", ".m4v"}
 CUDA_DLL_HANDLES: list[Any] = []
 
@@ -458,6 +458,8 @@ def response_text(response: Any) -> str:
 def analyze_frames_with_qwen(frames: list[dict[str, Any]]) -> dict[str, Any]:
     import dashscope
     from dashscope import MultiModalConversation
+    from live_clip_agent.dashscope_runtime import dashscope_request_options
+    from live_clip_agent.model_runtime import role_model
 
     dashscope.api_key = os.environ.get("DASHSCOPE_API_KEY", "")
     content: list[dict[str, str]] = []
@@ -477,9 +479,10 @@ def analyze_frames_with_qwen(frames: list[dict[str, Any]]) -> dict[str, Any]:
         }
     )
     response = MultiModalConversation.call(
-        model="qwen-vl-plus",
+        model=role_model("vision_match", "qwen-vl-plus"),
         messages=[{"role": "user", "content": content}],
         result_format="message",
+        **dashscope_request_options(),
     )
     return extract_json_object(response_text(response))
 
@@ -938,6 +941,8 @@ def analyze_report_with_qwen(
 ) -> dict[str, Any]:
     import dashscope
     from dashscope import Generation
+    from live_clip_agent.dashscope_runtime import dashscope_request_options
+    from live_clip_agent.model_runtime import role_model
 
     dashscope.api_key = os.environ.get("DASHSCOPE_API_KEY", "")
     transcript_text = transcript.get("text") or ""
@@ -989,9 +994,10 @@ process_map 必须覆盖全片主要阶段，并让读者一眼看懂视频从�
 - first_tasks: 字符串数组，严格输出最先执行的5个任务，必须从P0和前置依赖中选取
 只输出 JSON，不要输出 Markdown。"""
     response = Generation.call(
-        model="qwen-plus",
+        model=role_model("quality_review", "qwen-plus"),
         messages=[{"role": "user", "content": prompt}],
         result_format="message",
+        **dashscope_request_options(),
         max_tokens=8000,
     )
     result = extract_json_object(response_text(response))

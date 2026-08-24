@@ -18,14 +18,15 @@
     },
     "vision_match": {
       "provider": "dashscope",
-      "model": "qwen-vl-plus"
+      "model": "qwen3-vl-flash"
     },
     "subtitle_refine": {
       "provider": "dashscope",
       "model": "qwen3.5-omni-flash"
     },
     "quality_review": {
-      "mode": "follow_supervisor"
+      "provider": "dashscope",
+      "model": "qwen3-vl-flash"
     }
   }
 }

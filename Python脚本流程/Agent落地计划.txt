@@ -213,6 +213,7 @@ live_clip_agent/models/
   openai_provider.py
   anthropic_provider.py
   dashscope_provider.py
+  deepseek_provider.py
   openai_compatible_provider.py
   local_provider.py
 ```
@@ -586,7 +587,7 @@ checkpoint_id
 第一版建议包含：
 
 - `/fashion-live-clip` 和 `/highlight-60s` 两个 Skill；
-- DashScope、OpenAI、Anthropic和OpenAI-compatible四类 Provider；
+- DashScope、DeepSeek、OpenAI、Anthropic 和 OpenAI-compatible 五类 Provider；
 - 一个总控模型；
 - 步骤3/4/6/7可独立覆盖模型；
 - Agent监视完整12步流程；

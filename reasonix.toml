@@ -1,0 +1,2 @@
+[permissions]
+allow = ["Bash=Get-ChildItem \"Python脚本流程\\live_clip_agent\" | Select-Object Name, Length | Format-Table -AutoSize", "Bash=Get-ChildItem \"Python脚本流程\\live_clip_agent\\*.py\" | ForEach-Object { \"{0}|{1}\" -f ($_.Name -replace '[^\\x20-\\x7E]', '?'), $_.Length }", "Bash=cmd /c \"dir /b Python脚本流程\\live_clip_agent\\*.py\"", "Bash=cmd /c \"dir /b Python脚本流程\\desktop_client\"; \"---\"; cmd /c \"dir /b Python脚本流程\""]
