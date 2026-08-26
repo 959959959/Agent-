@@ -74,7 +74,12 @@ def deepseek_harness_status(root: Path) -> HarnessStatus:
     patch_path = integration / "cordis.patch.yml"
     cli_path = integration / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
     configured_node = os.environ.get("LIVE_CLIP_DSH_NODE", "").strip()
-    node_raw = configured_node or shutil.which("node") or ""
+    portable_nodes = sorted(
+        (root / ".runtime" / "deepseek-harness").glob("node-*-win-x64/node.exe"),
+        reverse=True,
+    )
+    portable_node = str(portable_nodes[0]) if portable_nodes else ""
+    node_raw = configured_node or portable_node or shutil.which("node") or ""
     node_path = Path(node_raw).expanduser().resolve() if node_raw else None
     if not patch_path.is_file():
         return HarnessStatus(False, "缺少 DeepSeek Harness Cordis 配置", patch_path=str(patch_path))

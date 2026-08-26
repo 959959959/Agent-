@@ -7,7 +7,8 @@
 Harness 生成任务计划；执行期仍走现有 `ModelRouter` 和确定性剪辑工具链，
 Harness 不可用或输出无效时会自动采用原有安全计划。
 
-安装要求是 Node.js 22.19+（或 24+），然后执行：
+执行以下脚本即可；若全局 Node.js 低于 22.19，脚本会在项目的 `.runtime`
+目录安装隔离的 Node.js 24，不覆盖电脑上的旧版本：
 
 ```powershell
 .\scripts\setup_deepseek_harness.ps1

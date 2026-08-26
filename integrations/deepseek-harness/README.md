@@ -23,10 +23,11 @@ this canary.
 
 ## Install and select
 
-1. Install Node.js 22.19+ or 24+.
-2. Run `scripts/setup_deepseek_harness.ps1` from PowerShell.
-3. Restart the desktop client.
-4. Select **DeepSeek Harness（规划试点）** under Agent / 模型设置.
+1. Run `scripts/setup_deepseek_harness.ps1` from PowerShell. If the system
+   Node.js is older than 22.19, the script installs an isolated Node.js 24 under
+   `.runtime` without replacing the system version.
+2. Restart the desktop client.
+3. Select **DeepSeek Harness（规划试点）** under Agent / 模型设置.
 
 The adapter reuses the selected supervisor provider, model, endpoint, and the
 credential already stored by Live Clip Agent. No key is written to the Cordis

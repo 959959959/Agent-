@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@11.24.0",
   "description": "Restricted DeepSeek Harness tools for the Windows Live Clip Agent client",
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

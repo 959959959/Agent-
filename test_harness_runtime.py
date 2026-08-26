@@ -10,6 +10,7 @@ from live_clip_agent.harness_runtime import (
     HarnessStatus,
     _provider_config,
     _supported_node,
+    deepseek_harness_status,
     extract_json_object,
 )
 
@@ -19,6 +20,25 @@ class DeepSeekHarnessRuntimeTests(unittest.TestCase):
         self.assertFalse(_supported_node((22, 18, 9)))
         self.assertTrue(_supported_node((22, 19, 0)))
         self.assertTrue(_supported_node((24, 0, 0)))
+
+    @patch("live_clip_agent.harness_runtime._node_version", return_value=(24, 19, 0))
+    @patch("live_clip_agent.harness_runtime.shutil.which", return_value="C:/old-node/node.exe")
+    def test_status_prefers_isolated_project_node(self, _which, _version):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            portable = root / ".runtime/deepseek-harness/node-v24.19.0-win-x64/node.exe"
+            portable.parent.mkdir(parents=True)
+            portable.touch()
+            patch_path = root / "integrations/deepseek-harness/cordis.patch.yml"
+            patch_path.parent.mkdir(parents=True)
+            patch_path.touch()
+            cli = root / "integrations/deepseek-harness/node_modules/@deepseek-ai/dsh/lib/bin.js"
+            cli.parent.mkdir(parents=True)
+            cli.touch()
+            status = deepseek_harness_status(root)
+
+        self.assertTrue(status.available)
+        self.assertEqual(Path(status.node_path), portable.resolve())
 
     def test_extract_json_object_accepts_plain_or_fenced_json(self):
         expected = {"summary": "ok", "steps": ["one"], "risks": []}
