@@ -24,6 +24,7 @@ from live_clip_agent.contracts import (
     ContractError, file_sha256, load_manifest, load_model_profile, load_skill, load_style_pack
 )
 from live_clip_agent.credentials import get_secret, set_secret
+from live_clip_agent.harness_runtime import deepseek_harness_status
 from live_clip_agent.model_runtime import validate_profile_capabilities
 from live_clip_agent.models import default_registry
 from live_clip_agent.skill_packages import (
@@ -279,6 +280,7 @@ class DesktopApplication:
 
         codex_path, codex_ok, codex_detail = executable_status("codex")
         claude_path, claude_ok, claude_detail = executable_status("claude")
+        harness = deepseek_harness_status(ROOT)
         return [
             {
                 "id": "model_api", "name": "第三方模型 API", "available": True,
@@ -294,6 +296,11 @@ class DesktopApplication:
                 "id": "claude_code", "name": "Claude Code", "available": claude_ok,
                 "detail": claude_detail, "path": claude_path,
                 "supports_reasoning_effort": False,
+            },
+            {
+                "id": "deepseek_harness", "name": "DeepSeek Harness（规划试点）",
+                "available": harness.available, "detail": harness.detail,
+                "path": harness.cli_path, "supports_reasoning_effort": False,
             },
         ]
 

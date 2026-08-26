@@ -202,6 +202,12 @@ class AgentExecutionController:
                     # equivalent supervisor fallback for that condition.
                     raw = ModelRouter(self.profile).structured_text("supervisor", prompt)
                     runtime_id = f"model_api_fallback:{runtime_id}"
+            elif runtime_id == "deepseek_harness" and self.profile:
+                # The first rollout intentionally uses Harness for planning only.
+                # Per-step decisions keep the proven model router until a
+                # persistent Windows-safe Harness transport has been validated.
+                raw = ModelRouter(self.profile).structured_text("supervisor", prompt)
+                runtime_id = "model_api:deepseek_harness_planning_canary"
             elif self.profile:
                 raw = ModelRouter(self.profile).structured_text("supervisor", prompt)
             else:
