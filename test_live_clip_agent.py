@@ -138,6 +138,15 @@ class LiveClipAgentTests(unittest.TestCase):
         self.assertFalse(validate_profile_capabilities(profile))
         self.assertIn("supervisor", resolved_model_versions(profile))
 
+    def test_qwen37_capabilities_and_comma_typo_are_validated(self):
+        profile = load_model_profile(ROOT / "config/model_profiles/qwen_default.json")
+        profile["supervisor"]["model"] = "qwen3.7-plus"
+        self.assertEqual(validate_profile_capabilities(profile), [])
+        profile["supervisor"]["model"] = "qwen3,7-plus"
+        self.assertTrue(any(
+            "英文句点" in error for error in validate_profile_capabilities(profile)
+        ))
+
     def test_skill_packages_include_markdown_commands(self):
         skills = discover_skill_packages(ROOT / "skills", ROOT / "config/skills")
         commands = {item["command"] for item in skills}

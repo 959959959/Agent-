@@ -96,6 +96,8 @@ class DesktopClientTests(unittest.TestCase):
                 self.assertIn("metric-queued-help", index)
                 self.assertIn("agent-choose-folder-btn", index)
                 self.assertIn("clear-recent-btn", index)
+                self.assertIn("provider-apply-btn", index)
+                self.assertIn("provider-model-options", index)
                 app_js = urllib.request.urlopen(base + "/app.js").read().decode("utf-8")
                 self.assertIn("队列暂停中", app_js)
                 self.assertIn("处理中 · 完成后暂停", app_js)
@@ -104,6 +106,8 @@ class DesktopClientTests(unittest.TestCase):
                 self.assertIn("hydrateProfileIdentity", app_js)
                 self.assertIn("video_paths:state.agentVideos", app_js)
                 self.assertIn("/api/queue/clear-recent", app_js)
+                self.assertIn("default_model_profile:data.profile.path", app_js)
+                self.assertIn("baseProfile?.execution_mode||'cloud_light'", app_js)
             finally:
                 self._stop_server(app, server, thread)
 
@@ -506,6 +510,34 @@ class DesktopClientTests(unittest.TestCase):
                         "provider": "openai_compatible",
                         "base_url": "https://api.teamorouter.com/v1",
                         "api_key": "sk-openai-example",
+                    })
+            finally:
+                app.close()
+
+    def test_provider_model_is_persisted_and_real_test_uses_selected_model(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".codex_tmp") as temporary:
+            app = DesktopApplication(Path(temporary))
+            try:
+                configured = app.configure_provider({
+                    "provider": "dashscope", "base_url": "", "api_key": "",
+                    "model_id": "qwen3.7-plus",
+                })
+                self.assertEqual(configured["model_id"], "qwen3.7-plus")
+                provider = mock.Mock()
+                provider.text.return_value = "OK"
+                with mock.patch(
+                    "desktop_client.server.default_registry.create", return_value=provider
+                ), mock.patch("desktop_client.server.get_secret", return_value="secret"):
+                    result = app.test_provider({
+                        "provider": "dashscope", "base_url": "", "api_key": "",
+                        "model_id": "qwen3.7-plus",
+                    })
+                self.assertTrue(result["ok"])
+                self.assertEqual(provider.text.call_args.args[0].model, "qwen3.7-plus")
+                with self.assertRaisesRegex(ValueError, "英文句点"):
+                    app.configure_provider({
+                        "provider": "dashscope", "base_url": "", "api_key": "",
+                        "model_id": "qwen3,7-plus",
                     })
             finally:
                 app.close()

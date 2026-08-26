@@ -30,6 +30,11 @@ PROVIDER_CAPABILITIES = {
 }
 
 MODEL_CAPABILITY_HINTS = {
+    "qwen3.8-max": {"text", "vision", "structured", "tools"},
+    "qwen3.7-max": {"text", "vision", "structured", "tools"},
+    "qwen3.7-plus": {"text", "vision", "structured", "tools"},
+    "qwen3.7-flash": {"text", "vision", "structured", "tools"},
+    "qwen3.5-plus": {"text", "vision", "structured", "tools"},
     "qwen3.5-omni-flash": {"text", "audio", "structured"},
     "qwen-vl-plus": {"text", "vision", "structured"},
     "qwen-plus": {"text", "structured", "tools"},
@@ -78,6 +83,12 @@ def validate_profile_capabilities(profile: dict[str, Any]) -> list[str]:
     for role, capability in ROLE_CAPABILITY.items():
         spec = resolve_role(profile, role)
         provider = str(spec.get("provider", ""))
+        model = str(spec.get("model", "")).strip()
+        if "," in model or "，" in model:
+            errors.append(
+                f"{role} 的模型 ID {model!r} 使用了逗号；版本号必须使用英文句点，例如 qwen3.7-plus"
+            )
+            continue
         capabilities = _capabilities(spec)
         if capability not in capabilities:
             errors.append(f"{role} 需要 {capability} 能力，但 {provider}:{spec.get('model')} 不支持")
