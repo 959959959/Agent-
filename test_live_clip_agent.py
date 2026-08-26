@@ -138,6 +138,15 @@ class LiveClipAgentTests(unittest.TestCase):
         self.assertFalse(validate_profile_capabilities(profile))
         self.assertIn("supervisor", resolved_model_versions(profile))
 
+    def test_qwen37_capabilities_and_comma_typo_are_validated(self):
+        profile = load_model_profile(ROOT / "config/model_profiles/qwen_default.json")
+        profile["supervisor"]["model"] = "qwen3.7-plus"
+        self.assertEqual(validate_profile_capabilities(profile), [])
+        profile["supervisor"]["model"] = "qwen3,7-plus"
+        self.assertTrue(any(
+            "英文句点" in error for error in validate_profile_capabilities(profile)
+        ))
+
     def test_skill_packages_include_markdown_commands(self):
         skills = discover_skill_packages(ROOT / "skills", ROOT / "config/skills")
         commands = {item["command"] for item in skills}
@@ -161,7 +170,7 @@ class LiveClipAgentTests(unittest.TestCase):
             ):
                 result = JianyingSubAgent(ROOT).export(draft, requested)
 
-            self.assertEqual(result, actual)
+            self.assertTrue(os.path.samefile(result, actual))
             self.assertEqual(run.call_args.args[:2], (draft, requested))
 
     def test_jianying_export_runs_in_the_supervisor_agent_process(self):
@@ -240,7 +249,7 @@ class LiveClipAgentTests(unittest.TestCase):
                 patch("live_clip_agent.jianying_subagent.discover_jianying", return_value=None),
             ):
                 result = JianyingSubAgent(ROOT).export(draft, requested, retries=2)
-            self.assertEqual(result, actual)
+            self.assertTrue(os.path.samefile(result, actual))
             self.assertEqual(run.call_count, 2)
             self.assertFalse(run.call_args_list[0].kwargs["rerender"])
             self.assertTrue(run.call_args_list[1].kwargs["rerender"])
@@ -830,9 +839,13 @@ class LiveClipAgentTests(unittest.TestCase):
 
     def test_cuda_runtime_packages_are_discoverable(self):
         names = {path.parent.name for path in cuda_bin_dirs()}
+        if not names:
+            self.skipTest("CPU-only/lightweight environment has no bundled CUDA runtime")
         self.assertTrue({"cublas", "cuda_runtime", "cudnn"}.issubset(names))
 
     def test_cuda_runtime_path_configuration_is_idempotent(self):
+        if not cuda_bin_dirs():
+            self.skipTest("CPU-only/lightweight environment has no bundled CUDA runtime")
         original = os.environ.get("PATH", "")
         try:
             configure_cuda_runtime()

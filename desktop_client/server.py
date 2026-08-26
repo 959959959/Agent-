@@ -24,8 +24,9 @@ from live_clip_agent.contracts import (
     ContractError, file_sha256, load_manifest, load_model_profile, load_skill, load_style_pack
 )
 from live_clip_agent.credentials import get_secret, set_secret
+from live_clip_agent.harness_runtime import deepseek_harness_status
 from live_clip_agent.model_runtime import validate_profile_capabilities
-from live_clip_agent.models import default_registry
+from live_clip_agent.models import ProviderRequest, default_registry
 from live_clip_agent.skill_packages import (
     discover_skill_packages, install_skill_package, skill_markdown,
 )
@@ -263,6 +264,7 @@ class DesktopApplication:
                 **item,
                 "name": provider_names.get(provider_id, provider_id),
                 "base_url": config.get("base_url", ""),
+                "model_id": config.get("model_id", ""),
                 "credential_ref": config.get("credential_ref", ""),
                 "credential_configured": bool(
                     get_secret(provider_id, self._provider_env_names().get(provider_id, ""))
@@ -279,6 +281,7 @@ class DesktopApplication:
 
         codex_path, codex_ok, codex_detail = executable_status("codex")
         claude_path, claude_ok, claude_detail = executable_status("claude")
+        harness = deepseek_harness_status(ROOT)
         return [
             {
                 "id": "model_api", "name": "第三方模型 API", "available": True,
@@ -295,6 +298,11 @@ class DesktopApplication:
                 "detail": claude_detail, "path": claude_path,
                 "supports_reasoning_effort": False,
             },
+            {
+                "id": "deepseek_harness", "name": "DeepSeek Harness（规划试点）",
+                "available": harness.available, "detail": harness.detail,
+                "path": harness.cli_path, "supports_reasoning_effort": False,
+            },
         ]
 
     def configure_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -307,10 +315,17 @@ class DesktopApplication:
         if provider_id == "openai_compatible" and not base_url:
             raise ValueError("OpenAI 兼容接口必须填写服务商提供的 API 地址")
         api_key = str(payload.get("api_key", "")).strip()
+        model_id = str(payload.get("model_id", "")).strip()
+        if "," in model_id or "，" in model_id:
+            raise ValueError("模型 ID 的版本号必须使用英文句点，例如 qwen3.7-plus")
         previous = self.store.provider_configs().get(provider_id, {})
         credential_ref = set_secret(provider_id, api_key) if api_key else previous.get("credential_ref", "")
         self.store.save_provider(
-            provider_id, {"base_url": base_url, "credential_ref": credential_ref}
+            provider_id, {
+                "base_url": base_url,
+                "model_id": model_id or previous.get("model_id", ""),
+                "credential_ref": credential_ref,
+            }
         )
         return next(item for item in self.providers() if item["id"] == provider_id)
 
@@ -328,6 +343,28 @@ class DesktopApplication:
         if "teamorouter.com" in base_url.lower() and not api_key.startswith("sk-teamo-"):
             raise ValueError("TeamoRouter requires an sk-teamo-* API Key")
         return default_registry.create(provider_id, base_url=base_url, api_key=api_key)
+
+    def test_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
+        provider_id = str(payload.get("provider", "")).strip()
+        config = self.store.provider_configs().get(provider_id, {})
+        model_id = str(payload.get("model_id") or config.get("model_id") or "").strip()
+        if "," in model_id or "，" in model_id:
+            raise ValueError("模型 ID 的版本号必须使用英文句点，例如 qwen3.7-plus")
+        provider = self.provider_client(payload)
+        if not model_id:
+            models = provider.list_models()
+            if not models:
+                raise ValueError("请先填写要测试的模型 ID")
+            model_id = models[0]
+        result = provider.text(ProviderRequest(
+            model=model_id,
+            prompt="这是连通性测试。请只回复 OK。",
+            temperature=0,
+            max_tokens=8,
+        ))
+        if not str(result).strip():
+            raise RuntimeError("模型已连接，但没有返回内容")
+        return {"ok": True, "provider": provider_id, "model": model_id}
 
     def save_model_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
         profile = dict(payload.get("profile") or {})
@@ -626,7 +663,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             if self.path == "/api/providers/configure":
                 return self._json({"provider": self.app.configure_provider(payload)})
             if self.path == "/api/providers/test":
-                return self._json({"result": self.app.provider_client(payload).health_check()})
+                return self._json({"result": self.app.test_provider(payload)})
             if self.path == "/api/providers/models":
                 return self._json({"models": self.app.provider_client(payload).list_models()})
             if self.path == "/api/model-profiles":
@@ -654,7 +691,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             if self.path == "/api/open-path":
                 self.app.open_path(payload["path"])
                 return self._json({"opened": True})
-        except (KeyError, ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
+        except (KeyError, ValueError, RuntimeError, OSError, ImportError, json.JSONDecodeError) as exc:
             return self._error(HTTPStatus.BAD_REQUEST, str(exc))
         return self._error(HTTPStatus.NOT_FOUND, "接口不存在")
 

@@ -11,6 +11,12 @@ from live_clip_agent.model_runtime import ModelRouter
 
 
 class DashScopeProviderTests(unittest.TestCase):
+    def test_model_catalog_offers_current_qwen37_alias(self):
+        models = DashScopeProvider(api_key="secret").list_models()
+        self.assertEqual(models[0], "qwen3.7-plus")
+        self.assertIn("qwen3.5-omni-flash", models)
+        self.assertIn("qwen-vl-plus", models)
+
     def test_text_role_routes_dashscope_vl_model_to_qwen_plus(self):
         profile = {
             "supervisor": {"provider": "dashscope", "model": "qwen-plus"},
@@ -41,6 +47,25 @@ class DashScopeProviderTests(unittest.TestCase):
                 ProviderRequest(model="qwen-vl-plus", prompt="classify")
             )
         self.assertEqual(result, "ok")
+        multimodal.call.assert_called_once()
+        generation.call.assert_not_called()
+
+    def test_qwen37_native_multimodal_model_uses_multimodal_conversation(self):
+        response = types.SimpleNamespace(
+            status_code=200,
+            output=types.SimpleNamespace(
+                choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=[{"text": "OK"}]))]
+            ),
+        )
+        multimodal = mock.Mock()
+        multimodal.call.return_value = response
+        generation = mock.Mock()
+        module = types.SimpleNamespace(MultiModalConversation=multimodal, Generation=generation)
+        with mock.patch.dict(sys.modules, {"dashscope": module}):
+            result = DashScopeProvider(api_key="secret").text(
+                ProviderRequest(model="qwen3.7-plus", prompt="connectivity test")
+            )
+        self.assertEqual(result, "OK")
         multimodal.call.assert_called_once()
         generation.call.assert_not_called()
 

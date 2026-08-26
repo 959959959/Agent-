@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from live_clip_agent.contracts import load_model_profile, load_skill
+from live_clip_agent.harness_runtime import DeepSeekHarnessRuntime
 from live_clip_agent.model_runtime import ModelRouter, resolve_role
 from live_clip_agent.skill_packages import discover_skill_packages
 
@@ -525,7 +526,7 @@ class AgentCoordinator:
         intervention = settings.get("intervention_mode", "supervise")
         use_external_runtime = (
             settings.get("enabled", True)
-            and runtime_id in {"codex", "claude_code"}
+            and runtime_id in {"codex", "claude_code", "deepseek_harness"}
             and intervention in {"planning", "supervise", "full"}
         )
         use_model_api = (
@@ -535,7 +536,7 @@ class AgentCoordinator:
         )
         if use_external_runtime:
             try:
-                proposal = self._external_plan(runtime_id, message, skill, settings)
+                proposal = self._external_plan(runtime_id, message, skill, settings, profile)
                 if isinstance(proposal.get("steps"), list):
                     deterministic["steps"] = [str(item) for item in proposal["steps"][:12]]
                 deterministic["risks"] = [str(item) for item in proposal.get("risks", [])[:8]]
@@ -571,8 +572,25 @@ class AgentCoordinator:
         return deterministic
 
     def _external_plan(
-        self, runtime_id: str, message: str, skill: dict[str, Any], settings: dict[str, Any]
+        self, runtime_id: str, message: str, skill: dict[str, Any], settings: dict[str, Any],
+        profile: dict[str, Any],
     ) -> dict[str, Any]:
+        if runtime_id == "deepseek_harness":
+            prompt = (
+                "为受控 Windows 视频剪辑任务制定计划。只输出一个 JSON 对象，字段严格为 "
+                "summary、steps、risks；steps 和 risks 必须是字符串数组。不得直接执行剪辑、Shell、"
+                "文件修改、鼠标操作或绕过质量门禁。可调用 live_clip_capabilities 了解已注册工具，"
+                "但本次是规划试点，所有写操作均被禁用。\n"
+                f"介入级别：{settings.get('intervention_mode')}\n"
+                f"用户目标：{message}\nSkill：{json.dumps(skill, ensure_ascii=False)}"
+            )
+            configured_profile = self._configured_model_profile(profile)
+            result = DeepSeekHarnessRuntime(self.root).plan(prompt, configured_profile)
+            if not isinstance(result.get("steps"), list):
+                raise RuntimeError("DeepSeek Harness 规划缺少 steps 数组")
+            result.setdefault("summary", "DeepSeek Harness 已生成受控剪辑计划。")
+            result.setdefault("risks", [])
+            return result
         executable_name = "codex" if runtime_id == "codex" else "claude"
         executable = shutil.which(executable_name)
         if not executable:

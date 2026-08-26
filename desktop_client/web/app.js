@@ -204,6 +204,7 @@ function hydrateProvider() {
   const current = providers.find(item => item.id === $('#provider-id')?.value) || providers[0];
   if (!current) return;
   $('#provider-base-url').value = current.base_url || '';
+  $('#provider-model-id').value = current.model_id || '';
   $('#provider-api-key').value = '';
   $('#provider-base-url').placeholder = current.id === 'openai'
     ? 'https://api.openai.com/v1 (optional)'
@@ -212,20 +213,52 @@ function hydrateProvider() {
 }
 
 async function providerAction(action) {
-  const payload={provider:$('#provider-id').value,base_url:$('#provider-base-url').value.trim(),api_key:$('#provider-api-key').value.trim()};
+  const payload={provider:$('#provider-id').value,base_url:$('#provider-base-url').value.trim(),api_key:$('#provider-api-key').value.trim(),model_id:$('#provider-model-id').value.trim()};
   if(payload.provider==='openai' && /api\.example\.com/i.test(payload.base_url)) throw new Error('OpenAI 官方地址请留空或填写 https://api.openai.com/v1');
   if(payload.provider==='openai_compatible' && !payload.base_url) throw new Error('OpenAI 兼容接口必须填写服务商提供的 API 地址');
-  if(action==='configure'){ await api('/api/providers/configure',{method:'POST',body:JSON.stringify(payload)}); await refresh(); toast('Provider 已保存，明文密钥未写入数据库'); return; }
-  if(action==='test'){ const data=await api('/api/providers/test',{method:'POST',body:JSON.stringify(payload)}); $('#provider-status').textContent=data.result.ok?'连通性测试通过':'连通性测试失败'; return; }
-  const data=await api('/api/providers/models',{method:'POST',body:JSON.stringify(payload)}); $('#provider-status').textContent=`可用模型：${data.models.join('、')||'接口未返回模型'}`; if(data.models.length) $('#provider-model-id').value=data.models[0];
+  if(action==='configure'){
+    await api('/api/providers/configure',{method:'POST',body:JSON.stringify(payload)});
+    await refresh();
+    $('#provider-id').value=payload.provider; hydrateProvider();
+    if(payload.model_id) applyProviderModelToSupervisor(payload.provider,payload.model_id,true);
+    toast(payload.model_id?'Provider 已保存，所选模型已放入总控编辑器；保存模型 Profile 后正式生效':'Provider 已保存，明文密钥未写入数据库');
+    return;
+  }
+  if(action==='test'){
+    if(!payload.model_id) throw new Error('请先选择或填写要测试的模型 ID');
+    const data=await api('/api/providers/test',{method:'POST',body:JSON.stringify(payload)});
+    $('#provider-status').textContent=data.result.ok?`连通性测试通过：${data.result.model}`:'连通性测试失败';
+    return;
+  }
+  const data=await api('/api/providers/models',{method:'POST',body:JSON.stringify(payload)});
+  const options=$('#provider-model-options');
+  if(options) options.innerHTML=data.models.map(model=>`<option value="${esc(model)}"></option>`).join('');
+  $('#provider-status').textContent=`可用模型：${data.models.join('、')||'接口未返回模型'}`;
+  if(data.models.length && !payload.model_id) $('#provider-model-id').value=data.models[0];
+}
+
+function applyProviderModelToSupervisor(provider=$('#provider-id').value,model=$('#provider-model-id').value.trim(),quiet=false) {
+  if(!model) throw new Error('请先选择或填写模型 ID');
+  if(/[,，]/.test(model)) throw new Error('模型 ID 的版本号必须使用英文句点，例如 qwen3.7-plus');
+  $('#supervisor-provider').value=provider;
+  $('#supervisor-model-id').value=model;
+  $('#runtime-model').textContent=`${provider} / ${model}`;
+  if(!quiet) toast('已应用到总控编辑器；点击“保存模型 Profile”后将设为任务默认模型');
 }
 
 async function saveCustomProfile() {
   const profileId=$('#profile-id').value.trim(); const name=$('#profile-name').value.trim(); const provider=$('#supervisor-provider').value; const model=$('#supervisor-model-id').value.trim();
   if(!profileId||!name||!model) throw new Error('请填写 Profile ID、名称和模型 ID');
+  if(/[,，]/.test(model)) throw new Error('模型 ID 的版本号必须使用英文句点，例如 qwen3.7-plus');
+  const baseProfile=state.bootstrap.model_profiles.find(item=>item.path===$('#automation-model-profile')?.value);
   const steps={}; $$('.route-row').forEach(row=>{const role=row.dataset.routeRole;const mode=row.querySelector('.route-mode').value;steps[role]=mode==='follow_supervisor'?{mode}:{provider:row.querySelector('.route-provider').value,model:row.querySelector('.route-model').value.trim()};});
-  const profile={schema_version:1,profile_id:profileId,name,version:'1.0.0',description:'客户端创建的自动化剪辑模型 Profile',supervisor:{provider,model},steps};
-  const data=await api('/api/model-profiles',{method:'POST',body:JSON.stringify({profile})}); await refresh(); $('#automation-model-profile').value=data.profile.path; loadAutomationProfile(); toast('模型 Profile 已保存并选中');
+  const invalidRoute=Object.values(steps).find(spec=>spec.model && /[,，]/.test(spec.model));
+  if(invalidRoute) throw new Error('步骤模型 ID 的版本号必须使用英文句点，例如 qwen3.7-plus');
+  const profile={schema_version:1,profile_id:profileId,name,version:'1.0.0',execution_mode:baseProfile?.execution_mode||'cloud_light',description:'客户端创建的自动化剪辑模型 Profile',supervisor:{provider,model},steps};
+  const data=await api('/api/model-profiles',{method:'POST',body:JSON.stringify({profile})});
+  await api('/api/settings',{method:'POST',body:JSON.stringify({default_model_profile:data.profile.path})});
+  await refresh(); $('#automation-model-profile').value=data.profile.path; loadAutomationProfile();
+  toast('模型 Profile 已保存并设为任务默认模型');
 }
 
 function openJobModal() { state.modalVideo = ''; $('#modal-video-name').textContent = '尚未选择素材'; $('#modal-video-path').textContent = '选择单个视频或包含视频的文件夹'; $('#manual-video-path').value = ''; $('#job-mode').value = 'production'; hydrateControls(); $('#job-modal').classList.add('open'); $('#job-modal').setAttribute('aria-hidden','false'); window.lucide?.createIcons(); }
@@ -286,6 +319,7 @@ document.addEventListener('click', async (event) => {
     if(event.target.closest('#provider-save-btn')) return await providerAction('configure');
     if(event.target.closest('#provider-test-btn')) return await providerAction('test');
     if(event.target.closest('#provider-models-btn')) return await providerAction('models');
+    if(event.target.closest('#provider-apply-btn')) return applyProviderModelToSupervisor();
     if(event.target.closest('#profile-save-btn')) return await saveCustomProfile();
     if(event.target.closest('#save-global-agent-btn')) return await saveGlobalAgent();
     const runtimeChoice=event.target.closest('.runtime-choice'); if(runtimeChoice){ $$('.runtime-choice').forEach(item=>item.classList.remove('active')); runtimeChoice.classList.add('active'); }

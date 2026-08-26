@@ -6,6 +6,10 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
+node_modules/
+npm-debug.log*
+pnpm-debug.log*
+.runtime/
 
 # Build and packaged application output
 build*/
